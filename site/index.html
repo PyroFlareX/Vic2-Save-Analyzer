@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#17130f">
+  <title>Vic2 War Cabinet · Victoria 2 Save Analyzer</title>
+  <meta name="description" content="Explore the wars, battles and armies of a Victoria 2 save in an interactive 3D cabinet. Your save stays on your device.">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./panels.css">
+</head>
+<body data-view="load" data-mode="3d" data-tab="list" data-sheet="split">
+  <header>
+    <a class="brand" href="#/load"><span aria-hidden="true">❦</span> Vic2 War Cabinet</a>
+    <button id="back" aria-label="Up one level">‹</button>
+    <nav id="crumbs" aria-label="Breadcrumb"></nav>
+    <span id="save-info"></span>
+    <button id="more" aria-controls="actions" aria-expanded="false" aria-label="Cabinet menu">···</button>
+    <div id="actions">
+      <div class="switch" role="group" aria-label="Display mode">
+        <button id="table-mode" aria-pressed="true">Table (3D)</button>
+        <button id="ledger-mode" aria-pressed="false">Ledger (2D)</button>
+      </div>
+      <button id="open-save">Open save</button>
+      <button id="help" aria-label="Keyboard help">?</button>
+    </div>
+  </header>
+  <div id="notice" hidden><span></span> <button id="restore">Restore 3D</button></div>
+  <main>
+    <div id="stage">
+      <canvas tabindex="0" aria-describedby="key-help" aria-label="3D war table"></canvas>
+      <div id="labels" aria-hidden="true"></div>
+      <div id="stagebar">
+        <div id="legend"></div>
+        <div id="camctl" role="group" aria-label="Camera">
+          <button data-action="rotate" aria-label="Rotate" title="Rotate">↻</button>
+          <button data-action="in" aria-label="Zoom in" title="Zoom in">+</button>
+          <button data-action="out" aria-label="Zoom out" title="Zoom out">−</button>
+          <button data-action="reset" aria-label="Reset view" title="Reset view">⌂</button>
+        </div>
+      </div>
+    </div>
+    <section id="load" class="panel" aria-labelledby="load-title">
+      <div class="eyebrow">Victoria II &nbsp; / &nbsp; Save analyzer</div>
+      <h1 id="load-title" tabindex="-1">Open the Cabinet</h1>
+      <p class="muted">Explore the wars, battles and armies of your campaign.</p>
+      <div id="dropzone">
+        <svg viewBox="0 0 72 58" width="72" height="58" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true">
+          <path d="M8 19V9h20l6 6h30v5M6 24h60l-6 28H12z"/><path d="M14 20v-6h11m-9 34h40M36 29v13m-6-7 6-6 6 6"/>
+        </svg>
+        <h2>Drop a .v2 save</h2>
+        <p class="muted">or browse your files</p>
+        <button class="primary" id="choose" disabled>Choose save</button>
+        <input id="file-input" type="file" accept=".v2,.txt" hidden disabled>
+      </div>
+      <div id="message" role="status"></div>
+      <button id="sample" disabled>Load sample</button>
+      <a id="resume" href="#/wars" hidden></a>
+      <p class="privacy">Your save never leaves this device.</p>
+    </section>
+    <div id="panels">
+      <div id="tabs" class="switch" role="group" aria-label="Panel">
+        <button id="list-tab" aria-controls="ledger">List</button>
+        <button id="details-tab" aria-controls="dossier">Details</button>
+        <button id="expand" aria-label="Expand list">⤢</button>
+      </div>
+      <section class="panel" id="ledger" aria-label="Ledger"></section>
+      <section class="panel" id="dossier" aria-label="Dossier"></section>
+    </div>
+  </main>
+  <footer><span>Parsed locally · Nothing uploaded</span><span id="summary"></span></footer>
+  <div id="live" class="sr-only" aria-live="polite"></div>
+  <dialog aria-labelledby="help-title">
+    <form method="dialog"><button aria-label="Close">×</button></form>
+    <h2 id="help-title">Cabinet controls</h2>
+    <dl id="key-help">
+      <dt>Click a piece</dt><dd>Select, then click again to open</dd>
+      <dt>Drag / Shift + drag</dt><dd>Orbit / pan · Wheel to zoom</dd>
+      <dt>↑ ↓ / Home End</dt><dd>Navigate ledger rows</dd>
+      <dt>Enter / Esc</dt><dd>Open / up one level</dd>
+      <dt>[ &nbsp; ]</dt><dd>Previous / next war or battle</dd>
+      <dt>/ &nbsp; ?</dt><dd>Search wars / help</dd>
+      <dt>Table arrows</dt><dd>Pan when canvas is focused</dd>
+      <dt>Q E / + − / 0</dt><dd>Rotate / zoom / reset view</dd>
+    </dl>
+  </dialog>
+  <script src="./parser.js"></script>
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>

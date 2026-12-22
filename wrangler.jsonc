@@ -1,0 +1,16 @@
+{
+  // Cloudflare Workers Static Assets for the browser-based Vic2 Save Analyzer.
+  // Production URL: https://vic2save.thelongcentury.com
+  // Deploy with: npx wrangler deploy (or push to the `deploy` branch for CI).
+  "name": "vic2-save-analyzer",
+  "compatibility_date": "2026-12-21",
+  "assets": {
+    "directory": "./site"
+  },
+  "routes": [
+    {
+      "pattern": "vic2save.thelongcentury.com",
+      "custom_domain": true
+    }
+  ]
+}

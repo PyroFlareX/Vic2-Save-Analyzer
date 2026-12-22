@@ -1,0 +1,55 @@
+import { renderLedger } from './ledger.js';
+import { renderDossier } from './dossier.js';
+import { effectiveSelected } from '../dom.js';
+
+export function createPanels({ ledger, dossier, change, hover, open, step }) {
+  const api = { change, hover, open, step };
+  let selected, hovered;
+  const row = id => id == null ? null : ledger.querySelector(`[data-row-id="${id}"]`);
+  const reveal = id => row(id)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+
+  function render(store) {
+    const active = document.activeElement;
+    const key = ledger.contains(active) && active.dataset.fk;
+    const caret = key && active.type === 'search' && [active.selectionStart, active.selectionEnd, active.selectionDirection];
+    const is2d = store.mode === '2d';
+    selected = effectiveSelected(store);
+    hovered = store.hover;
+    ledger.classList.toggle('is-2d', is2d);
+    dossier.classList.toggle('is-2d', is2d);
+    ledger.replaceChildren(renderLedger(store, api));
+    dossier.replaceChildren(renderDossier(store, api));
+    if (key) {
+      const replacement = ledger.querySelector(`[data-fk="${key}"]`);
+      replacement?.focus({ preventScroll: true });
+      if (caret) replacement?.setSelectionRange(...caret);
+    } else if (!is2d) reveal(selected);
+  }
+
+  function highlight(store) {
+    if (hovered !== store.hover) {
+      row(hovered)?.classList.remove('is-hover');
+      hovered = store.hover;
+      row(hovered)?.classList.add('is-hover');
+    }
+    const next = effectiveSelected(store);
+    if (next === selected) return;
+    const oldRow = row(selected);
+    oldRow?.classList.remove('is-selected');
+    oldRow?.removeAttribute('aria-current');
+    selected = next;
+    const current = row(selected);
+    current?.classList.add('is-selected');
+    current?.setAttribute('aria-current', 'true');
+    dossier.replaceChildren(renderDossier(store, api));
+    // The 2D view scrolls as one page; keep its heading in view.
+    if (store.mode === '3d') {
+      const previous = ledger.querySelector('button.row[tabindex="0"]');
+      if (previous) previous.tabIndex = -1;
+      const stop = current ?? ledger.querySelector('button.row');
+      if (stop) stop.tabIndex = 0;
+      reveal(selected);
+    }
+  }
+  return { render, highlight };
+}

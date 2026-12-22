@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  parser:
+    name: Parser (WASM)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 'lts/*'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Test committed parser.wasm
+        run: node tests/parser.test.js
+      - name: Rebuild parser.wasm from Rust source
+        run: |
+          cargo build --manifest-path tools/vic2-parser/Cargo.toml --target wasm32-unknown-unknown --release
+          cp tools/vic2-parser/target/wasm32-unknown-unknown/release/vic2_parser.wasm site/parser.wasm
+      - name: Test rebuilt parser.wasm
+        run: node tests/parser.test.js
+
+  site:
+    name: Site smoke (Playwright)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 'lts/*'
+          cache: 'npm'
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Run headless UI smoke test
+        run: node tests/ui-smoke.mjs

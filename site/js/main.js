@@ -1,0 +1,289 @@
+import { buildModel, rowsFor } from './model.js';
+import { createPanels } from './views/panels.js';
+
+const $ = selector => document.querySelector(selector);
+const { body } = document;
+const canvas = $('canvas');
+const parser = window.Vic2Parser;
+const controls = ['#choose', '#sample', '#file-input'].map($);
+const defaults = { filter: 'all', query: '', hideEmpty: false, sort: 'recorded', warSort: 'recorded', reverse: false, warsReverse: false, battlesReverse: false, scale: 'sqrt' };
+const store = { ...defaults, model: null, fileName: '', route: { view: 'load' }, selected: null, hover: null, rows: [], mode: '3d' };
+let stage, loading = false, ready = false, modeRequest = 0;
+try { if (localStorage.getItem('vic2-mode') === '2d') store.mode = '2d'; } catch { /* Storage is optional. */ }
+if (new URLSearchParams(location.search).has('debug')) {
+  window.__vic2 = { store, get model() { return store.model; }, get stage() { return stage; } };
+}
+const panels = createPanels({ ledger: $('#ledger'), dossier: $('#dossier'), change, hover, open, step });
+const announce = message => { $('#live').textContent = message; };
+const frame = () => new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+
+function tab(name) {
+  body.dataset.tab = name;
+  $('#list-tab').setAttribute('aria-pressed', name === 'list');
+  $('#details-tab').setAttribute('aria-pressed', name === 'details');
+  if (name === 'list' && store.selected != null && store.mode === '3d') {
+    $('#ledger [aria-current=true]')?.scrollIntoView({ block: 'nearest' });
+  }
+}
+function sheet(name) {
+  body.dataset.sheet = name;
+  $('#expand').setAttribute('aria-label', { split: 'Expand list', full: 'Expand table', map: 'Split view' }[name]);
+}
+function menu(show) {
+  $('header').classList.toggle('menu', show);
+  $('#more').setAttribute('aria-expanded', show);
+}
+function highlight() {
+  panels.highlight(store);
+  stage?.sync(store);
+}
+function hover(id) {
+  if (store.hover === id) return;
+  store.hover = id;
+  highlight();
+}
+function select(id) {
+  store.selected = id;
+  if (id != null) {
+    const item = store.rows.find(row => row.i === id);
+    if (item) announce(`Selected ${item.name}`);
+    tab('details');
+    if (body.dataset.sheet === 'map') sheet('split');
+    $('#dossier').scrollTop = 0;
+  }
+  highlight();
+}
+function open(id) {
+  if (id == null) return;
+  location.hash = store.route.view === 'wars' ? `#/war/${id}` : `#/war/${store.route.w}/battle/${id}`;
+}
+function step(delta) {
+  const { view, w, b } = store.route;
+  if (view !== 'war' && view !== 'battle') return;
+  const isWar = view === 'war';
+  const rows = isWar ? rowsFor(store, true) : store.rows;
+  const i = rows.findIndex(x => x.i === (isWar ? w : b));
+  const next = rows[i + delta];
+  if (next) location.hash = isWar ? `#/war/${next.i}` : `#/war/${w}/battle/${next.i}`;
+}
+function change(patch) {
+  Object.assign(store, patch);
+  if ('reverse' in patch) store[store.route.view === 'wars' ? 'warsReverse' : 'battlesReverse'] = patch.reverse;
+  store.rows = rowsFor(store);
+  if (!store.rows.some(row => row.i === store.selected)) store.selected = null;
+  store.hover = null;
+  panels.render(store);
+  stage?.sync(store);
+}
+
+function parseRoute() {
+  const [, level, wi, sublevel, bi] = location.hash.split('/');
+  if (!store.model || level === 'load') return { view: 'load' };
+  if (level !== 'war' || !/^\d+$/.test(wi) || !store.model.wars[+wi]) return { view: 'wars' };
+  const w = +wi;
+  return sublevel === 'battle' && /^\d+$/.test(bi) && store.model.wars[w].battles[+bi]
+    ? { view: 'battle', w, b: +bi } : { view: 'war', w };
+}
+function trail({ view, w, b }) {
+  const links = [['Save Select', '#/load']];
+  if (view !== 'load') links.push(['Wars List', '#/wars']);
+  if (w != null) links.push([store.model.wars[w].name, `#/war/${w}`]);
+  if (b != null) links.push([store.model.wars[w].battles[b].name, `#/war/${w}/battle/${b}`]);
+  return links;
+}
+function up() {
+  const parent = trail(store.route).at(-2);
+  if (parent) location.hash = parent[1];
+}
+function renderRoute() {
+  const old = store.route;
+  const route = parseRoute();
+  const links = trail(route);
+  const [name, hash] = links.at(-1);
+  if (hash !== location.hash) history.replaceState(null, '', hash);
+  document.title = `${name} · Vic2 War Cabinet`;
+  $('#crumbs').replaceChildren();
+  for (const [text, href] of links) {
+    const a = document.createElement('a');
+    a.href = href;
+    a.textContent = a.title = text;
+    if (href === hash) a.setAttribute('aria-current', 'page');
+    if (href !== '#/load') {
+      const separator = document.createElement('span');
+      separator.textContent = '›';
+      $('#crumbs').append(separator);
+    }
+    $('#crumbs').append(a);
+  }
+  menu(false);
+  sheet('split');
+  tab(route.view === 'battle' ? 'details' : 'list');
+  body.dataset.view = route.view;
+  store.route = route;
+  store.hover = null;
+  store.selected = route.view === 'wars' ? old.w ?? null : route.view === 'war' && old.w === route.w ? old.b ?? null : route.b ?? null;
+  store.reverse = route.view === 'wars' ? store.warsReverse : store.battlesReverse;
+  const load = route.view === 'load';
+  canvas.tabIndex = load ? -1 : 0;
+  canvas.setAttribute('aria-label', `${name} · interactive 3D ${route.view === 'battle' ? 'army formations' : 'table'}`);
+  store.rows = load ? [] : rowsFor(store);
+  $('#panels').hidden = load;
+  if (!load) {
+    $('#panels').scrollTop = $('#dossier').scrollTop = $('#ledger').scrollTop = 0;
+    panels.render(store);
+    if (store.mode === '2d') $('#panels').scrollTop = 0;
+  }
+  stage?.sync(store);
+  const heading = $(load ? '#load-title' : '#dossier-title');
+  if (heading?.getClientRects().length) heading.focus({ preventScroll: true });
+  else $('#list-tab').focus({ preventScroll: true });
+}
+
+function modeUI() {
+  body.dataset.mode = store.mode;
+  $('#table-mode').setAttribute('aria-pressed', store.mode === '3d');
+  $('#ledger-mode').setAttribute('aria-pressed', store.mode === '2d');
+  menu(false);
+  if (store.route.view !== 'load') panels.render(store);
+}
+function fallback(message) {
+  modeRequest++;
+  stage?.dispose();
+  stage = null;
+  store.mode = '2d';
+  $('#notice span').textContent = message;
+  $('#notice').hidden = false;
+  modeUI();
+}
+async function setMode(mode, persist = true) {
+  const request = ++modeRequest;
+  $('#notice').hidden = true;
+  store.mode = mode;
+  modeUI();
+  if (mode === '2d') {
+    stage?.dispose();
+    stage = null;
+  } else if (!stage) {
+    try {
+      const gl = canvas.getContext('webgl2', { antialias: true, alpha: false });
+      if (!gl || gl.isContextLost()) return fallback('WebGL2 unavailable. Showing the 2D Ledger.');
+      const { createStage } = await import('./stage/stage.js');
+      if (request !== modeRequest) return;
+      stage = createStage({ canvas, gl, labels: $('#labels'), legend: $('#legend'), onHover: hover,
+        onSelect: select, onOpen: open, onScale: scale => { store.scale = scale; stage.sync(store); } });
+      stage.sync(store);
+    } catch (error) {
+      console.warn('3D unavailable:', error);
+      return fallback('Unable to start 3D. Showing the 2D Ledger.');
+    }
+  }
+  if (persist) {
+    try { localStorage.setItem('vic2-mode', mode); } catch { /* Private browsing. */ }
+  }
+}
+canvas.addEventListener('webglcontextlost', event => {
+  event.preventDefault();
+  fallback('3D context lost. Showing the 2D Ledger.');
+});
+
+function status(text, kind = '') {
+  $('#message').className = kind;
+  $('#message').textContent = text;
+  for (const element of controls) element.disabled = !ready || loading;
+}
+async function load(file) {
+  if (!ready || loading) return;
+  loading = true;
+  if (store.route.view !== 'load') location.hash = '#/load';
+  const fileName = file?.name ?? 'sample.v2';
+  status(file ? `Reading ${(file.size / 1e6).toFixed(1)} MB…` : 'Reading sample…', 'reading');
+  try {
+    const source = file ?? await fetch('./sample.v2');
+    if (!file && !source.ok) throw new Error(`Could not load sample (HTTP ${source.status}).`);
+    const bytes = await source.arrayBuffer();
+    await frame();
+    if (/\.(7z|zip|gz|rar)$/i.test(fileName) || new Uint8Array(bytes, 0, Math.min(4096, bytes.byteLength)).includes(0)) {
+      throw new Error('This file is compressed or binary. Extract compressed saves first and choose a plain-text .v2 file.');
+    }
+    status('Parsing…', 'reading');
+    await frame();
+    const start = performance.now();
+    const model = buildModel(parser.parseSaveBytes(bytes));
+    if (!model.wars.length && !model.date) throw new Error('Not a Victoria II save. Choose a plain-text .v2 file. Compressed saves must be extracted first.');
+    const ms = Math.round(performance.now() - start);
+    Object.assign(store, defaults, { model, fileName, route: { view: 'load' }, selected: null, hover: null });
+    const summary = `${fileName} · ${model.totals.wars} wars · ${model.totals.battles} battles · ${ms} ms`;
+    $('#summary').textContent = summary;
+    $('#save-info').textContent = [model.player, model.date === '1.1.1' ? 'Unknown' : parser.formatDate(model.date)].filter(Boolean).join(' · ');
+    $('#resume').textContent = `Return to ${fileName}`;
+    $('#resume').hidden = false;
+    loading = false;
+    status('');
+    announce(summary);
+    if (location.hash === '#/wars') renderRoute();
+    else location.hash = '#/wars';
+  } catch (error) {
+    loading = false;
+    location.hash = '#/load';
+    status(error.message, 'error');
+  }
+}
+$('#file-input').onchange = event => {
+  const file = event.target.files[0];
+  event.target.value = '';
+  if (file) load(file);
+};
+$('#choose').onclick = () => $('#file-input').click();
+$('#sample').onclick = () => load();
+window.addEventListener('dragover', event => {
+  event.preventDefault();
+  if (event.dataTransfer.types.includes('Files')) body.classList.add('dragging');
+});
+window.addEventListener('dragleave', event => { if (!event.relatedTarget) body.classList.remove('dragging'); });
+window.addEventListener('drop', event => {
+  event.preventDefault();
+  body.classList.remove('dragging');
+  if (event.dataTransfer.files[0]) load(event.dataTransfer.files[0]);
+});
+$('#table-mode').onclick = $('#restore').onclick = () => setMode('3d');
+$('#ledger-mode').onclick = () => setMode('2d');
+$('#back').onclick = up;
+$('#open-save').onclick = () => { menu(false); location.hash = '#/load'; };
+$('#more').onclick = () => menu(!$('header').classList.contains('menu'));
+$('#list-tab').onclick = () => tab('list');
+$('#details-tab').onclick = () => tab('details');
+$('#expand').onclick = () => sheet({ split: 'full', full: 'map', map: 'split' }[body.dataset.sheet]);
+$('#help').onclick = () => { menu(false); $('dialog').showModal(); };
+$('#camctl').onclick = event => { if (event.target.dataset.action) stage?.control(event.target.dataset.action); };
+window.addEventListener('pointerdown', event => { if (!event.target.closest('header')) menu(false); });
+window.addEventListener('keydown', event => {
+  if (event.defaultPrevented || $('dialog').open || event.metaKey || event.ctrlKey || event.altKey || event.target.matches('input,select,textarea,[contenteditable]')) return;
+  switch (event.key) {
+    case '?': $('#help').click(); break;
+    case 'Escape': $('header').classList.contains('menu') ? menu(false) : up(); break;
+    case '[': step(-1); break;
+    case ']': step(1); break;
+    case '/':
+      if (store.route.view !== 'wars') return;
+      tab('list');
+      $('#search')?.focus();
+      break;
+    case 'Enter':
+      if (event.target.closest('button,a') || store.route.view === 'battle') return;
+      open(store.selected);
+      break;
+    default: return;
+  }
+  event.preventDefault();
+});
+window.addEventListener('hashchange', renderRoute);
+renderRoute();
+setMode(store.mode, false);
+status('Preparing analyzer…', 'reading');
+try {
+  await parser.init?.();
+  ready = true;
+  status('');
+} catch (error) {
+  status(`Could not start the save parser: ${error.message}. Reload to try again.`, 'error');
+}

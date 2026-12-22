@@ -1,2 +1,14 @@
+# C++ build output
 [Bb]uild
 imgui.ini
+
+# Rust WASM parser build output
+tools/vic2-parser/target/
+
+# Node test tooling
+node_modules/
+package-lock.json.bak
+
+# Test artifacts
+test-results/
+playwright-report/
