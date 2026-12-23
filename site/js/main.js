@@ -1,19 +1,20 @@
 import { buildModel, rowsFor } from './model.js';
 import { createPanels } from './views/panels.js';
+import { economySection, defaultEconomySort } from './economyModel.js';
 
 const $ = selector => document.querySelector(selector);
 const { body } = document;
 const canvas = $('canvas');
 const parser = window.Vic2Parser;
 const controls = ['#choose', '#sample', '#file-input'].map($);
-const defaults = { filter: 'all', query: '', hideEmpty: false, sort: 'recorded', warSort: 'recorded', reverse: false, warsReverse: false, battlesReverse: false, scale: 'sqrt' };
+const defaults = { filter: 'all', query: '', hideEmpty: false, sort: 'recorded', warSort: 'recorded', reverse: false, warsReverse: false, battlesReverse: false, scale: 'sqrt', economyQuery: '', economySort: 'price', economyReverse: false };
 const store = { ...defaults, model: null, fileName: '', route: { view: 'load' }, selected: null, hover: null, rows: [], mode: '3d' };
 let stage, loading = false, ready = false, modeRequest = 0;
 try { if (localStorage.getItem('vic2-mode') === '2d') store.mode = '2d'; } catch { /* Storage is optional. */ }
 if (new URLSearchParams(location.search).has('debug')) {
   window.__vic2 = { store, get model() { return store.model; }, get stage() { return stage; } };
 }
-const panels = createPanels({ ledger: $('#ledger'), dossier: $('#dossier'), change, hover, open, step });
+const panels = createPanels({ ledger: $('#ledger'), dossier: $('#dossier'), change, hover, open, step, select });
 const announce = message => { $('#live').textContent = message; };
 const frame = () => new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
 
@@ -35,7 +36,7 @@ function menu(show) {
 }
 function highlight() {
   panels.highlight(store);
-  stage?.sync(store);
+  if (store.route.view !== 'economy') stage?.sync(store);
 }
 function hover(id) {
   if (store.hover === id) return;
@@ -54,7 +55,7 @@ function select(id) {
   highlight();
 }
 function open(id) {
-  if (id == null) return;
+  if (id == null || store.route.view === 'economy') return;
   location.hash = store.route.view === 'wars' ? `#/war/${id}` : `#/war/${store.route.w}/battle/${id}`;
 }
 function step(delta) {
@@ -68,24 +69,40 @@ function step(delta) {
 }
 function change(patch) {
   Object.assign(store, patch);
-  if ('reverse' in patch) store[store.route.view === 'wars' ? 'warsReverse' : 'battlesReverse'] = patch.reverse;
+  if ('reverse' in patch) {
+    if (store.route.view === 'economy') store.economyReverse = patch.reverse;
+    else store[store.route.view === 'wars' ? 'warsReverse' : 'battlesReverse'] = patch.reverse;
+  }
   store.rows = rowsFor(store);
   if (!store.rows.some(row => row.i === store.selected)) store.selected = null;
   store.hover = null;
   panels.render(store);
-  stage?.sync(store);
+  if (store.route.view !== 'economy') stage?.sync(store);
 }
 
 function parseRoute() {
   const [, level, wi, sublevel, bi] = location.hash.split('/');
   if (!store.model || level === 'load') return { view: 'load' };
+  if (level === 'economy') {
+    const requested = wi || 'overview';
+    const valid = requested === 'overview' || ['prices', 'production', 'pops'].includes(requested);
+    return { view: 'economy', section: valid ? requested : 'overview' };
+  }
   if (level !== 'war' || !/^\d+$/.test(wi) || !store.model.wars[+wi]) return { view: 'wars' };
   const w = +wi;
   return sublevel === 'battle' && /^\d+$/.test(bi) && store.model.wars[w].battles[+bi]
     ? { view: 'battle', w, b: +bi } : { view: 'war', w };
 }
-function trail({ view, w, b }) {
+function trail({ view, w, b, section }) {
   const links = [['Save Select', '#/load']];
+  if (view === 'economy') {
+    links.push(['Economy', '#/economy']);
+    if (section && section !== 'overview') {
+      const info = economySection(section);
+      links.push([info.label, info.hash]);
+    }
+    return links;
+  }
   if (view !== 'load') links.push(['Wars List', '#/wars']);
   if (w != null) links.push([store.model.wars[w].name, `#/war/${w}`]);
   if (b != null) links.push([store.model.wars[w].battles[b].name, `#/war/${w}/battle/${b}`]);
@@ -102,6 +119,8 @@ function renderRoute() {
   const [name, hash] = links.at(-1);
   if (hash !== location.hash) history.replaceState(null, '', hash);
   document.title = `${name} · Vic2 War Cabinet`;
+  $('#wars-nav').setAttribute('aria-pressed', ['wars', 'war', 'battle'].includes(route.view) ? 'true' : 'false');
+  $('#economy-nav').setAttribute('aria-pressed', route.view === 'economy' ? 'true' : 'false');
   $('#crumbs').replaceChildren();
   for (const [text, href] of links) {
     const a = document.createElement('a');
@@ -119,13 +138,29 @@ function renderRoute() {
   sheet('split');
   tab(route.view === 'battle' ? 'details' : 'list');
   body.dataset.view = route.view;
+  if (route.view === 'economy') body.dataset.economySection = route.section;
+  else delete body.dataset.economySection;
   store.route = route;
-  store.hover = null;
-  store.selected = route.view === 'wars' ? old.w ?? null : route.view === 'war' && old.w === route.w ? old.b ?? null : route.b ?? null;
-  store.reverse = route.view === 'wars' ? store.warsReverse : store.battlesReverse;
+  if (route.view === 'economy') {
+    if (old.view !== 'economy' || old.section !== route.section) {
+      store.selected = null;
+      store.economyQuery = '';
+      store.economySort = defaultEconomySort(route.section);
+      store.economyReverse = false;
+    }
+    store.hover = null;
+    store.reverse = store.economyReverse;
+  } else {
+    store.hover = null;
+    store.selected = route.view === 'wars' ? old.w ?? null : route.view === 'war' && old.w === route.w ? old.b ?? null : route.b ?? null;
+    store.reverse = route.view === 'wars' ? store.warsReverse : store.battlesReverse;
+  }
   const load = route.view === 'load';
-  canvas.tabIndex = load ? -1 : 0;
-  canvas.setAttribute('aria-label', `${name} · interactive 3D ${route.view === 'battle' ? 'army formations' : 'table'}`);
+  const stageHidden = load || route.view === 'economy';
+  canvas.tabIndex = stageHidden ? -1 : 0;
+  canvas.setAttribute('aria-label', route.view === 'economy'
+    ? 'Economy dashboard'
+    : `${name} · interactive 3D ${route.view === 'battle' ? 'army formations' : 'table'}`);
   store.rows = load ? [] : rowsFor(store);
   $('#panels').hidden = load;
   if (!load) {
@@ -133,7 +168,13 @@ function renderRoute() {
     panels.render(store);
     if (store.mode === '2d') $('#panels').scrollTop = 0;
   }
-  stage?.sync(store);
+  if (route.view === 'economy') {
+    // Economy has no 3D pieces: leave the stage dormant instead of syncing it.
+  } else if (old.view === 'economy' && route.view !== 'load' && store.mode === '3d' && !stage) {
+    setMode('3d', false);
+  } else {
+    stage?.sync(store);
+  }
   const heading = $(load ? '#load-title' : '#dossier-title');
   if (heading?.getClientRects().length) heading.focus({ preventScroll: true });
   else $('#list-tab').focus({ preventScroll: true });
@@ -170,8 +211,8 @@ async function setMode(mode, persist = true) {
       const { createStage } = await import('./stage/stage.js');
       if (request !== modeRequest) return;
       stage = createStage({ canvas, gl, labels: $('#labels'), legend: $('#legend'), onHover: hover,
-        onSelect: select, onOpen: open, onScale: scale => { store.scale = scale; stage.sync(store); } });
-      stage.sync(store);
+        onSelect: select, onOpen: open, onScale: scale => { store.scale = scale; if (store.route.view !== 'economy') stage?.sync(store); } });
+      if (store.route.view !== 'economy') stage.sync(store);
     } catch (error) {
       console.warn('3D unavailable:', error);
       return fallback('Unable to start 3D. Showing the 2D Ledger.');
@@ -247,6 +288,8 @@ window.addEventListener('drop', event => {
 });
 $('#table-mode').onclick = $('#restore').onclick = () => setMode('3d');
 $('#ledger-mode').onclick = () => setMode('2d');
+$('#wars-nav').onclick = () => { menu(false); location.hash = '#/wars'; };
+$('#economy-nav').onclick = () => { menu(false); location.hash = '#/economy'; };
 $('#back').onclick = up;
 $('#open-save').onclick = () => { menu(false); location.hash = '#/load'; };
 $('#more').onclick = () => menu(!$('header').classList.contains('menu'));
@@ -264,12 +307,17 @@ window.addEventListener('keydown', event => {
     case '[': step(-1); break;
     case ']': step(1); break;
     case '/':
+      if (store.route.view === 'economy') {
+        tab('list');
+        $('#econ-search')?.focus();
+        break;
+      }
       if (store.route.view !== 'wars') return;
       tab('list');
       $('#search')?.focus();
       break;
     case 'Enter':
-      if (event.target.closest('button,a') || store.route.view === 'battle') return;
+      if (event.target.closest('button,a') || store.route.view === 'battle' || store.route.view === 'economy') return;
       open(store.selected);
       break;
     default: return;

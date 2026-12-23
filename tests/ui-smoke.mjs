@@ -148,6 +148,212 @@ async function main() {
     }));
     assert.ok(overflow.scrollWidth <= overflow.width, `mobile overflow: ${overflow.scrollWidth} > ${overflow.width}`);
 
+    // Economy route on a war-only save: empty state, navigation back to wars.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await settle(page);
+    await page.click('#economy-nav');
+    await page.waitForFunction(() =>
+      window.__vic2.store.route.view === 'economy' &&
+      document.body.dataset.view === 'economy');
+    await page.waitForSelector('#economy-dashboard');
+    assert.equal(await page.evaluate(() => location.hash), '#/economy');
+    assert.ok(await page.isVisible('#economy-dashboard'), 'economy dashboard visible');
+    assert.match(await page.innerText('#economy-dashboard'), /No economic data/);
+    assert.deepEqual(errors, [], `page errors entering economy: ${errors.join(' | ')}`);
+    await page.click('#wars-nav');
+    await page.waitForSelector('body[data-view="wars"]');
+    await settle(page);
+
+    // Full economy fixture: overview, section tabs, rows, filtering, sorting and dossiers.
+    const economySample = path.join(siteDir, 'economy-sample.v2');
+    await page.setInputFiles('#file-input', economySample);
+    await page.waitForFunction(() =>
+      window.__vic2.store.fileName === 'economy-sample.v2' &&
+      document.body.dataset.view === 'wars');
+    await settle(page);
+    await page.click('#economy-nav');
+    await page.waitForFunction(() =>
+      window.__vic2.store.route.view === 'economy' &&
+      window.__vic2.model?.economy?.available === true &&
+      document.body.dataset.view === 'economy');
+    await page.waitForSelector('#economy-dashboard');
+    await page.waitForSelector('#econ-cards .econ-card');
+    await page.waitForSelector('#economy-dashboard .econ-bar', { state: 'attached' });
+    assert.equal(await page.evaluate(() => location.hash), '#/economy');
+    assert.equal(await page.evaluate(() => document.body.dataset.economySection), 'overview');
+    const sampleEconomy = await page.evaluate(() => {
+      const economy = window.__vic2.model.economy;
+      return {
+        view: window.__vic2.store.route.view,
+        available: economy.available,
+        money: economy.country.money,
+        pops: economy.pops.total,
+      };
+    });
+    assert.deepEqual(sampleEconomy, { view: 'economy', available: true, money: 10000.5, pops: 1700 });
+
+    const overviewText = await page.innerText('#economy-dashboard');
+    assert.match(overviewText, /Treasury/i, 'overview treasury label');
+    assert.match(overviewText, /£10,001/, 'overview treasury value');
+    assert.match(overviewText, /Population/i, 'overview population label');
+    assert.match(overviewText, /1,700/, 'overview population value');
+    assert.match(overviewText, /Budget/i, 'overview budget section');
+    assert.match(overviewText, /Monthly balance/i, 'overview monthly balance');
+    assert.match(overviewText, /£300/, 'overview monthly balance value');
+    assert.match(overviewText, /Farmers/, 'overview population class');
+    assert.match(overviewText, /Artisans/, 'overview population class');
+    assert.ok(await page.locator('#econ-cards .econ-card').count() >= 6, 'overview KPI cards');
+    assert.ok(await page.locator('#economy-dashboard .econ-bar').count() >= 2, 'overview budget/pop bars');
+    assert.equal(await page.locator('#econ-rows .econ-row').count(), 0, 'overview has no table rows');
+
+    // Prices section: rows, sparklines, row dossier chart, search, sort and reverse.
+    await page.click('#econ-tab-prices');
+    await page.waitForFunction(() =>
+      window.__vic2.store.route.view === 'economy' &&
+      window.__vic2.store.route.section === 'prices' &&
+      document.body.dataset.economySection === 'prices' &&
+      location.hash === '#/economy/prices');
+    assert.equal(await page.evaluate(() => location.hash), '#/economy/prices');
+    assert.equal(await page.evaluate(() => document.body.dataset.economySection), 'prices');
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll('#econ-rows .econ-row')].filter(el => !el.hidden && el.getClientRects().length).length === 3);
+    const priceRowsText = await page.innerText('#econ-rows');
+    assert.match(priceRowsText, /Grain/);
+    assert.match(priceRowsText, /Coal/);
+    assert.match(priceRowsText, /Iron/);
+    assert.match(priceRowsText, /£2\.40/);
+    assert.match(priceRowsText, /\+£0\.10/);
+    assert.ok(await page.locator('#econ-rows svg.sparkline').count() >= 3, 'price sparklines exist');
+    await page.click('#econ-rows [data-row-id="1"]');
+    await page.waitForFunction(() => {
+      const title = document.querySelector('#dossier-title');
+      const chart = document.querySelector('#dossier svg.econ-chart');
+      return title && /Grain/i.test(title.textContent) && chart && chart.childElementCount > 0;
+    });
+    assert.match(await page.innerText('#dossier-title'), /Grain/);
+    assert.match(await page.innerText('#dossier'), /£2\.40/);
+    const priceChart = await page.evaluate(() => {
+      const chart = document.querySelector('#dossier svg.econ-chart');
+      return chart ? { label: chart.getAttribute('aria-label') || '', children: chart.childElementCount } : null;
+    });
+    assert.ok(priceChart && priceChart.children > 0, 'price history chart rendered');
+    assert.match(priceChart.label, /grain/i);
+
+    await page.fill('#econ-search', 'grain');
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll('#econ-rows .econ-row')].filter(el => !el.hidden && el.getClientRects().length).length === 1);
+    const searchedRows = await page.evaluate(() =>
+      [...document.querySelectorAll('#econ-rows .econ-row')]
+        .filter(el => !el.hidden && el.getClientRects().length)
+        .map(el => el.textContent.trim()));
+    assert.equal(searchedRows.length, 1);
+    assert.match(searchedRows[0], /Grain/);
+    assert.doesNotMatch(searchedRows[0], /Coal|Iron/);
+    await page.fill('#econ-search', '');
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll('#econ-rows .econ-row')].filter(el => !el.hidden && el.getClientRects().length).length === 3);
+
+    const nameSortValue = await page.evaluate(() => {
+      const select = document.querySelector('#econ-sort');
+      const option = [...select.options].find(candidate => /name/i.test(candidate.value) || /name/i.test(candidate.textContent));
+      return option ? option.value : null;
+    });
+    assert.ok(nameSortValue, 'name sort option present');
+    await page.selectOption('#econ-sort', nameSortValue);
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll('#econ-rows .econ-row')]
+        .filter(el => !el.hidden && el.getClientRects().length)
+        .map(el => el.dataset.rowId).join(',') === '0,1,2');
+    await page.click('#econ-reverse');
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll('#econ-rows .econ-row')]
+        .filter(el => !el.hidden && el.getClientRects().length)
+        .map(el => el.dataset.rowId).join(',') === '2,1,0');
+    assert.equal(await page.getAttribute('#econ-reverse', 'aria-pressed'), 'true');
+    await page.click('#econ-reverse');
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll('#econ-rows .econ-row')]
+        .filter(el => !el.hidden && el.getClientRects().length)
+        .map(el => el.dataset.rowId).join(',') === '0,1,2');
+    assert.equal(await page.getAttribute('#econ-reverse', 'aria-pressed'), 'false');
+
+    // Production section: kinds, factory dossier and no NaN/undefined text.
+    await page.click('#econ-tab-production');
+    await page.waitForFunction(() =>
+      window.__vic2.store.route.section === 'production' &&
+      document.body.dataset.economySection === 'production' &&
+      location.hash === '#/economy/production');
+    assert.equal(await page.evaluate(() => location.hash), '#/economy/production');
+    assert.equal(await page.evaluate(() => document.body.dataset.economySection), 'production');
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll('#econ-rows .econ-row')].filter(el => !el.hidden && el.getClientRects().length).length === 3);
+    const productionText = await page.innerText('#econ-rows');
+    assert.match(productionText, /RGO/);
+    assert.match(productionText, /Factory/i);
+    assert.match(productionText, /Grain/);
+    assert.match(productionText, /Steel Factory/i);
+    await page.click('#econ-rows [data-row-id="2"]');
+    await page.waitForFunction(() => {
+      const title = document.querySelector('#dossier-title');
+      const dossier = document.querySelector('#dossier');
+      return title && /steel factory/i.test(title.textContent) && dossier && /140/.test(dossier.innerText);
+    });
+    const productionDossier = await page.innerText('#dossier');
+    assert.match(productionDossier, /Steel Factory/i);
+    assert.match(productionDossier, /140/);
+    const productionBodyText = await page.innerText('body');
+    assert.doesNotMatch(productionBodyText, /\bNaN\b/);
+    assert.doesNotMatch(productionBodyText, /\bundefined\b/);
+
+    // Pops section: classes, artisan dossier and no NaN/undefined text.
+    await page.click('#econ-tab-pops');
+    await page.waitForFunction(() =>
+      window.__vic2.store.route.section === 'pops' &&
+      document.body.dataset.economySection === 'pops' &&
+      location.hash === '#/economy/pops');
+    assert.equal(await page.evaluate(() => location.hash), '#/economy/pops');
+    assert.equal(await page.evaluate(() => document.body.dataset.economySection), 'pops');
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll('#econ-rows .econ-row')].filter(el => !el.hidden && el.getClientRects().length).length === 2);
+    const popsText = await page.innerText('#econ-rows');
+    assert.match(popsText, /Farmers/);
+    assert.match(popsText, /Artisans/);
+    assert.match(popsText, /60%/);
+    const popsDashboardText = await page.innerText('#economy-dashboard');
+    assert.match(popsDashboardText, /1,700/, 'pops total population summary');
+    await page.click('#econ-rows [data-row-id="1"]');
+    await page.waitForFunction(() => {
+      const title = document.querySelector('#dossier-title');
+      const dossier = document.querySelector('#dossier');
+      return title && /Artisan/i.test(title.textContent) && dossier && /200/.test(dossier.innerText) && /60%/.test(dossier.innerText);
+    });
+    const popsDossier = await page.innerText('#dossier');
+    assert.match(popsDossier, /Artisan/i);
+    assert.match(popsDossier, /200/);
+    assert.match(popsDossier, /60%/);
+    assert.match(popsDossier, /£1,200/);
+    assert.match(popsDossier, /£90/);
+    const popsBodyText = await page.innerText('body');
+    assert.doesNotMatch(popsBodyText, /\bNaN\b/);
+    assert.doesNotMatch(popsBodyText, /\bundefined\b/);
+
+    // Economy mobile width: no horizontal page scroll on each section.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.click('#list-tab');
+    await page.waitForFunction(() => document.body.dataset.tab === 'list');
+    for (const [section, tab] of [['prices', '#econ-tab-prices'], ['production', '#econ-tab-production'], ['pops', '#econ-tab-pops']]) {
+      await page.click(tab);
+      await page.waitForFunction(expected => document.body.dataset.economySection === expected, section);
+      await settle(page);
+      const econOverflow = await page.evaluate(() => ({
+        width: innerWidth,
+        scrollWidth: document.documentElement.scrollWidth,
+      }));
+      assert.ok(econOverflow.scrollWidth <= econOverflow.width, `mobile economy ${section} overflow: ${econOverflow.scrollWidth} > ${econOverflow.width}`);
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await settle(page);
+
     // Optional real-save check (local runs only; CI uses sample).
     const realSave = process.env.VIC2_REAL_SAVE;
     if (realSave && fs.existsSync(realSave)) {
@@ -160,6 +366,32 @@ async function main() {
       const realTotals = await page.evaluate(() => window.__vic2.model.totals);
       assert.deepEqual(realTotals, { wars: 14, active: 11, previous: 3, battles: 60, land: 447503, naval: 4, empty: 3 });
       assert.match(await page.innerText('#save-info'), /JAP.*1836/);
+
+      await page.click('#economy-nav');
+      await page.waitForFunction(() =>
+        window.__vic2.store.route.view === 'economy' &&
+        window.__vic2.model?.economy?.available === true &&
+        document.body.dataset.view === 'economy');
+      await page.waitForSelector('#economy-dashboard');
+      await settle(page);
+      const realEconomy = await page.evaluate(() => {
+        const economy = window.__vic2.model.economy;
+        return {
+          available: economy.available,
+          lastUpdate: economy.market.lastUpdate,
+          prices: economy.market.prices.length,
+          money: economy.country.money,
+          pops: economy.pops.total,
+        };
+      });
+      assert.equal(realEconomy.available, true);
+      assert.equal(realEconomy.lastUpdate, '1836.10.28');
+      assert.ok(realEconomy.prices > 40, `real save prices: ${realEconomy.prices}`);
+      assert.ok(Math.abs(realEconomy.money - 16776.20218) < 0.01, `real save money: ${realEconomy.money}`);
+      assert.ok(realEconomy.pops > 0, `real save pops: ${realEconomy.pops}`);
+      const realEconomyText = await page.innerText('body');
+      assert.match(realEconomyText, /16,776/, 'real save treasury in DOM');
+      assert.match(realEconomyText, /Grain/, 'real save prices in DOM');
     }
 
     // Every browser request must be same-origin (and the WASM parser must be loaded).
@@ -189,6 +421,34 @@ async function main() {
       assert.match(await fallbackPage.innerText('#ledger'), /Dutch Restoration/);
       assert.equal(fallbackRequests.some(url => url.endsWith('/three.bundle.min.js')), false, 'Three bundle not requested in 2D fallback');
       assert.deepEqual(fallbackErrors, []);
+
+      // Economy works in the 2D no-WebGL fallback, both unavailable and full fixture.
+      await fallbackPage.click('#economy-nav');
+      await fallbackPage.waitForFunction(() =>
+        window.__vic2.store.route.view === 'economy' &&
+        document.body.dataset.view === 'economy' &&
+        document.body.dataset.economySection === 'overview');
+      await fallbackPage.waitForSelector('#economy-dashboard');
+      assert.equal(await fallbackPage.evaluate(() => document.body.dataset.mode), '2d');
+      assert.equal(await fallbackPage.evaluate(() => window.__vic2.stage === null), true);
+      assert.match(await fallbackPage.innerText('#economy-dashboard'), /No economic data/);
+      assert.equal(fallbackRequests.some(url => url.endsWith('/three.bundle.min.js')), false, 'Three bundle not requested for economy empty state');
+
+      await fallbackPage.setInputFiles('#file-input', path.join(siteDir, 'economy-sample.v2'));
+      await fallbackPage.waitForFunction(() =>
+        window.__vic2.store.fileName === 'economy-sample.v2' &&
+        document.body.dataset.view === 'wars');
+      await fallbackPage.click('#economy-nav');
+      await fallbackPage.waitForFunction(() =>
+        window.__vic2.store.route.view === 'economy' &&
+        window.__vic2.model?.economy?.available === true &&
+        document.body.dataset.view === 'economy');
+      await fallbackPage.waitForSelector('#econ-cards .econ-card');
+      assert.equal(await fallbackPage.evaluate(() => document.body.dataset.mode), '2d');
+      assert.equal(await fallbackPage.evaluate(() => window.__vic2.stage === null), true);
+      assert.match(await fallbackPage.innerText('#economy-dashboard'), /10,001/);
+      assert.equal(fallbackRequests.some(url => url.endsWith('/three.bundle.min.js')), false, 'Three bundle not requested for economy fixture');
+      assert.deepEqual(fallbackErrors, [], `fallback page errors: ${fallbackErrors.join(' | ')}`);
     } finally {
       await fallbackBrowser.close();
     }

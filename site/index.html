@@ -18,7 +18,11 @@
     <span id="save-info"></span>
     <button id="more" aria-controls="actions" aria-expanded="false" aria-label="Cabinet menu">···</button>
     <div id="actions">
-      <div class="switch" role="group" aria-label="Display mode">
+      <div class="switch" id="view-switch" role="group" aria-label="Analysis">
+        <button id="wars-nav" type="button" aria-pressed="false">Wars</button>
+        <button id="economy-nav" type="button" aria-pressed="false">Economy</button>
+      </div>
+      <div class="switch" id="mode-switch" role="group" aria-label="Display mode">
         <button id="table-mode" aria-pressed="true">Table (3D)</button>
         <button id="ledger-mode" aria-pressed="false">Ledger (2D)</button>
       </div>

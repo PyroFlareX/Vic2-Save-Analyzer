@@ -14,6 +14,22 @@ async function main() {
   await P.initWithBytes(wasm);
   assert.equal(P.isReady(), true, 'parser reports ready after initWithBytes');
 
+  const eqNum = (actual, expected, msg) => {
+    assert.equal(typeof actual, 'number', `${msg}: expected number, got ${typeof actual}`);
+    assert.ok(Number.isFinite(actual), `${msg}: expected finite number`);
+    assert.equal(actual, expected, msg);
+  };
+  const near = (actual, expected, msg, tol = 1e-4) => {
+    assert.equal(typeof actual, 'number', `${msg}: expected number, got ${typeof actual}`);
+    assert.ok(Number.isFinite(actual), `${msg}: expected finite number`);
+    assert.ok(Math.abs(actual - expected) <= tol, `${msg}: expected ~${expected}, got ${actual}`);
+  };
+  const sumNums = (arr, label) => arr.reduce((sum, n, i) => {
+    assert.equal(typeof n, 'number', `${label}[${i}]: expected number, got ${typeof n}`);
+    assert.ok(Number.isFinite(n), `${label}[${i}]: expected finite number`);
+    return sum + n;
+  }, 0);
+
   const sampleBytes = fs.readFileSync(path.join(root, 'site', 'sample.v2'));
   const sample = P.parseSaveBytes(sampleBytes);
 
@@ -22,6 +38,13 @@ async function main() {
   assert.equal(sample.wars.filter(w => w.kind === 'previous').length, 3, 'sample wars are previous');
   assert.equal(sample.wars.reduce((n, w) => n + w.battles.length, 0), 5, 'sample has 5 battles');
   assert.equal(sample.wars.filter(w => w.battles.length === 0).length, 2, 'sample has 2 wars without battles');
+  assert.deepEqual(sample.economy, {
+    available: false,
+    market: null,
+    country: null,
+    production: null,
+    pops: null
+  }, 'war-only sample has no economy data');
 
   const independence = sample.wars[0];
   assert.equal(independence.name, 'American War of Independence');
@@ -73,6 +96,161 @@ async function main() {
   const accentedWar = accentedSave.wars[accentedSave.wars.length - 1];
   assert.equal(accentedWar.name, 'Semeï', 'windows-1252 name decoded');
   assert.equal(accentedWar.firstDate, '', 'war without dated history has empty firstDate');
+  assert.equal(accentedSave.economy.available, false, 'appended war keeps economy unavailable');
+
+  // Economy fixture: market, player country budget/trade/focus/state, pops and production.
+  const economyBytes = fs.readFileSync(path.join(root, 'site', 'economy-sample.v2'));
+  const economy = P.parseSaveBytes(economyBytes);
+  assert.equal(economy.date, '1836.10.28', 'economy fixture date preserved');
+  assert.equal(economy.player, 'JAP', 'economy fixture player preserved');
+
+  const econ = economy.economy;
+  assert.equal(econ.available, true, 'economy fixture has economy data');
+  assert.ok(econ.market && econ.country && econ.production && econ.pops, 'all economy sections present');
+
+  const market = econ.market;
+  assert.equal(market.lastUpdate, '1836.10.28', 'market last update');
+  eqNum(market.historyPoints, 3, 'market history points');
+  assert.equal(market.prices.length, 3, 'market prices length');
+  assert.deepEqual(market.prices.map(p => p.good), ['coal', 'grain', 'iron'], 'market prices sorted by good');
+
+  const [coal, grain, iron] = market.prices;
+  near(coal.price, 2.55, 'coal price');
+  near(coal.previous, 2.6, 'coal previous');
+  near(coal.change, -0.05, 'coal change');
+  near(coal.supply, 200, 'coal supply');
+  near(coal.worldPool, 90, 'coal worldPool');
+  near(coal.demand, 0, 'coal demand default');
+  near(coal.sold, 0, 'coal sold default');
+  near(coal.worldSold, 0, 'coal worldSold default');
+  near(coal.playerBalance, 0, 'coal playerBalance default');
+  assert.equal(coal.history.length, 3, 'coal history length');
+  [2.7, 2.6, 2.55].forEach((v, i) => near(coal.history[i], v, `coal history[${i}]`));
+
+  near(grain.price, 2.4, 'grain price');
+  near(grain.previous, 2.3, 'grain previous');
+  near(grain.change, 0.1, 'grain change');
+  near(grain.supply, 500, 'grain supply');
+  near(grain.worldPool, 120.5, 'grain worldPool');
+  assert.equal(grain.history.length, 3, 'grain history length');
+  [2.2, 2.3, 2.4].forEach((v, i) => near(grain.history[i], v, `grain history[${i}]`));
+
+  near(iron.price, 3.8, 'iron price');
+  near(iron.previous, 3.8, 'iron previous');
+  near(iron.change, 0, 'iron change falls back to price - previous');
+  near(iron.supply, 100, 'iron supply');
+  near(iron.worldPool, 40.25, 'iron worldPool');
+  assert.equal(iron.history.length, 3, 'iron history length');
+  [3.7, 3.8, 3.8].forEach((v, i) => near(iron.history[i], v, `iron history[${i}]`));
+
+  const country = econ.country;
+  assert.equal(country.tag, 'JAP', 'country tag');
+  near(country.money, 10000.5, 'country money');
+  near(country.bankMoney, 2000, 'country bank money');
+  near(country.bankLent, 100, 'country bank lent');
+  near(country.taxBase, 100, 'country tax base');
+  near(country.taxRates.poor, 1, 'poor tax rate');
+  near(country.taxRates.middle, 0.75, 'middle tax rate');
+  near(country.taxRates.rich, 0.5, 'rich tax rate');
+  near(country.tariffs, 0.25, 'tariffs');
+  near(country.maxTariff, 50, 'max tariff');
+  assert.equal(country.incomes.length, 10, 'incomes length');
+  assert.equal(country.expenses.length, 11, 'expenses length');
+  near(sumNums(country.incomes, 'incomes'), 500, 'incomes total');
+  near(sumNums(country.expenses, 'expenses'), 200, 'expenses total');
+  near(country.incomeTotal, 500, 'incomeTotal');
+  near(country.expenseTotal, 200, 'expenseTotal');
+  near(country.balance, 300, 'budget balance');
+  assert.deepEqual(country.budgetHistory, [-100, -140, 300], 'budget history preserved');
+  assert.deepEqual(country.stockpile, { grain: 10.5, iron: 2 }, 'stockpile');
+  assert.deepEqual(country.trade, [
+    { good: 'grain', limit: 5, buy: true, automate: true }
+  ], 'trade includes only goods with nonzero limit');
+  assert.deepEqual(country.nationalFocus, [
+    { focus: 'promote_bureaucrats', count: 1 },
+    { focus: 'promote_soldiers_4', count: 1 }
+  ], 'national focus aggregation');
+  eqNum(country.stateCount, 1, 'state count');
+  near(country.stateSavings, 250, 'state savings');
+  near(country.stateInterest, 5, 'state interest');
+
+  const pops = econ.pops;
+  eqNum(pops.total, 1700, 'pops total');
+  near(pops.literacy, 620 / 1700, 'pops literacy weighted');
+  near(pops.money, 8200, 'pops money total');
+  near(pops.everydayNeeds, 1120 / 1700, 'pops everyday needs weighted');
+  near(pops.luxuryNeeds, 310 / 1700, 'pops luxury needs weighted');
+  assert.equal(pops.types.length, 2, 'pops type count');
+  assert.deepEqual(pops.types.map(t => t.type), ['farmers', 'artisans'], 'pops types sorted by population');
+
+  const farmers = pops.types[0];
+  eqNum(farmers.population, 1500, 'farmers population');
+  eqNum(farmers.pops, 2, 'farmers pop count');
+  near(farmers.literacy, 500 / 1500, 'farmers literacy weighted');
+  near(farmers.money, 7000, 'farmers money');
+  near(farmers.everydayNeeds, 1000 / 1500, 'farmers everyday needs weighted');
+  near(farmers.luxuryNeeds, 250 / 1500, 'farmers luxury needs weighted');
+
+  const artisans = pops.types[1];
+  eqNum(artisans.population, 200, 'artisans population');
+  eqNum(artisans.pops, 1, 'artisans pop count');
+  near(artisans.literacy, 0.6, 'artisans literacy');
+  near(artisans.money, 1200, 'artisans money');
+  near(artisans.everydayNeeds, 0.6, 'artisans everyday needs');
+  near(artisans.luxuryNeeds, 0.3, 'artisans luxury needs');
+
+  assert.equal(pops.provinces.length, 2, 'only player-owned provinces included');
+  assert.deepEqual(pops.provinces.map(p => p.id), [1, 2], 'province ids sorted by population');
+  assert.deepEqual(pops.provinces.map(p => p.name), ['Edo', 'Osaka'], 'province names');
+  const [edo, osaka] = pops.provinces;
+  eqNum(edo.population, 1200, 'Edo population');
+  assert.equal(edo.rgoGood, 'grain', 'Edo rgo good');
+  near(edo.rgoIncome, 300.5, 'Edo rgo income');
+  eqNum(edo.rgoWorkers, 1000, 'Edo rgo workers');
+  eqNum(osaka.population, 500, 'Osaka population');
+  assert.equal(osaka.rgoGood, 'iron', 'Osaka rgo good');
+  near(osaka.rgoIncome, 120.25, 'Osaka rgo income');
+  eqNum(osaka.rgoWorkers, 300, 'Osaka rgo workers');
+
+  const production = econ.production;
+  near(production.rgo.totalIncome, 420.75, 'rgo total income');
+  eqNum(production.rgo.totalWorkers, 1300, 'rgo total workers');
+  assert.equal(production.rgo.byGood.length, 2, 'rgo byGood count');
+  assert.deepEqual(production.rgo.byGood.map(g => g.good), ['grain', 'iron'], 'rgo byGood sorted by income');
+  const rgoGrain = production.rgo.byGood[0];
+  near(rgoGrain.income, 300.5, 'rgo grain income');
+  eqNum(rgoGrain.workers, 1000, 'rgo grain workers');
+  eqNum(rgoGrain.provinces, 1, 'rgo grain provinces');
+  const rgoIron = production.rgo.byGood[1];
+  near(rgoIron.income, 120.25, 'rgo iron income');
+  eqNum(rgoIron.workers, 300, 'rgo iron workers');
+  eqNum(rgoIron.provinces, 1, 'rgo iron provinces');
+
+  const factories = production.factories;
+  eqNum(factories.count, 1, 'factory count');
+  eqNum(factories.levels, 2, 'factory levels');
+  near(factories.totalIncome, 140, 'factory total income');
+  near(factories.totalSpending, 90, 'factory total spending');
+  near(factories.totalMoney, 1000, 'factory total money');
+  eqNum(factories.totalWorkers, 150, 'factory total workers');
+  assert.equal(factories.byType.length, 1, 'factory byType count');
+  const steel = factories.byType[0];
+  assert.equal(steel.building, 'steel_factory', 'factory building');
+  eqNum(steel.count, 1, 'steel factory count');
+  eqNum(steel.levels, 2, 'steel factory levels');
+  near(steel.income, 140, 'steel factory income');
+  near(steel.spending, 90, 'steel factory spending');
+  near(steel.money, 1000, 'steel factory money');
+  eqNum(steel.workers, 150, 'steel factory workers');
+
+  eqNum(production.artisans.pops, 1, 'artisan pop count');
+  eqNum(production.artisans.population, 200, 'artisan population');
+  near(production.artisans.productionIncome, 90, 'artisan production income');
+  near(production.artisans.needsCost, 40, 'artisan needs cost');
+
+  const economyText = fs.readFileSync(path.join(root, 'site', 'economy-sample.v2'), 'utf8');
+  const economyFromText = P.parseSave(economyText);
+  assert.deepEqual(economyFromText.economy, economy.economy, 'parseSave and parseSaveBytes agree on economy');
 
   assert.equal(P.formatDate('1836.7.4'), 'July 4, 1836');
   assert.equal(P.formatDate('1.1.1'), 'January 1, 1');
@@ -92,6 +270,53 @@ async function main() {
     const aragonese = real.wars.find(w => w.name === 'Aragonese-Venetian War of Honor');
     assert.ok(aragonese, 'Aragonese-Venetian war present');
     assert.equal(aragonese.battles.length, 14);
+
+    const realEconomy = real.economy;
+    assert.equal(realEconomy.available, true, 'real save has economy data');
+
+    const realMarket = realEconomy.market;
+    assert.ok(realMarket, 'real save has market');
+    assert.equal(realMarket.lastUpdate, '1836.10.28', 'real market last update');
+    eqNum(realMarket.historyPoints, 11, 'real market history points');
+    const ammo = realMarket.prices.find(p => p.good === 'ammunition');
+    assert.ok(ammo, 'real ammunition price present');
+    near(ammo.price, 5.07007, 'real ammunition price');
+    near(ammo.previous, 5.06006, 'real ammunition previous');
+    near(ammo.change, 0.01001, 'real ammunition change');
+    near(ammo.supply, 239.00525, 'real ammunition supply');
+    near(ammo.worldPool, 101.93329, 'real ammunition worldPool');
+    const realGrain = realMarket.prices.find(p => p.good === 'grain');
+    assert.ok(realGrain, 'real grain price present');
+    near(realGrain.price, 2.40005, 'real grain price');
+
+    const realCountry = realEconomy.country;
+    assert.ok(realCountry, 'real save has country');
+    near(realCountry.money, 16776.20218, 'real country money');
+    near(realCountry.bankMoney, 12485.11081, 'real country bank money');
+    near(realCountry.bankLent, 1319.89435, 'real country bank lent');
+    near(realCountry.taxBase, 627.83011, 'real country tax base');
+    near(realCountry.tariffs, 0.75, 'real tariffs');
+    near(realCountry.maxTariff, 330.36404, 'real max tariff');
+    near(realCountry.incomeTotal, 798.38577, 'real income total');
+    near(realCountry.expenseTotal, 1545.65281, 'real expense total');
+    near(realCountry.balance, -747.26703, 'real budget balance');
+    eqNum(realCountry.budgetHistory.length, 9, 'real budget history length');
+    eqNum(realCountry.stateCount, 14, 'real state count');
+    near(realCountry.stockpile.ammunition, 24.59106, 'real ammunition stockpile');
+    const realFocus = realCountry.nationalFocus.find(f => f.focus === 'promote_bureaucrats');
+    assert.ok(realFocus, 'real promote_bureaucrats focus present');
+    eqNum(realFocus.count, 2, 'real promote_bureaucrats count');
+
+    const realPops = realEconomy.pops;
+    assert.ok(realPops, 'real save has pops');
+    assert.ok(realPops.total > 0, 'real pops total > 0');
+    const realPopTypes = realPops.types.map(t => t.type);
+    assert.ok(realPopTypes.includes('farmers'), 'real pops include farmers');
+    assert.ok(realPopTypes.includes('artisans'), 'real pops include artisans');
+
+    const realProduction = realEconomy.production;
+    assert.ok(realProduction, 'real save has production');
+    assert.ok(realProduction.rgo && realProduction.rgo.totalIncome > 0, 'real rgo totalIncome > 0');
   }
 
   console.log('parser tests passed:', sample.wars.length, 'sample wars,', sample.wars.reduce((n, w) => n + w.battles.length, 0), 'battles');

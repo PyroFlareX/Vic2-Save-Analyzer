@@ -154,3 +154,67 @@ dialog dd { margin:0 }
   #stagebar { align-items:flex-end }
   #legend { text-wrap:wrap }
 }
+
+/* ---------- Economy analysis view ---------- */
+[data-view=load] #view-switch { display: none; }
+[data-view=economy] #mode-switch { display: none; }
+[data-view=economy] #stage,
+[data-view=economy] #stagebar { display: none; }
+[data-view=economy] #panels {
+  left: 0;
+  right: 0;
+  width: min(1440px, calc(100% - 20px));
+  max-width: none;
+  margin: 0 auto;
+  padding: 0;
+  gap: 12px;
+  flex-direction: row;
+  align-items: stretch;
+  justify-content: flex-start;
+  overflow: hidden;
+  pointer-events: none;
+}
+[data-view=economy] #panels #ledger {
+  width: auto;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: auto;
+}
+[data-view=economy] #panels #dossier {
+  width: 360px;
+  flex: 0 0 360px;
+  min-width: 0;
+  overflow: auto;
+}
+@media (max-width: 1099px) {
+  [data-view=economy] #panels {
+    left: 10px;
+    right: 10px;
+    width: auto;
+    max-width: none;
+    margin: 0;
+    flex-direction: column;
+    gap: 10px;
+  }
+  [data-view=economy] #panels #ledger,
+  [data-view=economy] #panels #dossier {
+    width: 100%;
+    flex: 1 1 auto;
+  }
+}
+@media (max-width: 719px) {
+  [data-view=economy] #panels {
+    inset: 0;
+    left: 0;
+    right: 0;
+    width: auto;
+    padding: 0;
+    gap: 0;
+  }
+  [data-view=economy] #panels #ledger,
+  [data-view=economy] #panels #dossier {
+    width: 100%;
+    border-radius: 0;
+    border-inline: 0;
+  }
+}

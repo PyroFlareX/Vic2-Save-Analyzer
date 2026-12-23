@@ -695,7 +695,9 @@ export function createStage(opts = {}) {
     if (view === 'load' || !m) return `load:${modelVersion}`;
     if (view === 'wars') return `wars:${modelVersion}`;
     if (view === 'war') return `war:${modelVersion}:${store.route.w}`;
-    return `battle:${modelVersion}:${store.route.w}:${store.route.b}`;
+    if (view === 'battle') return `battle:${modelVersion}:${store.route.w}:${store.route.b}`;
+    if (view === 'economy') return `economy:${modelVersion}`;
+    return `view:${modelVersion}:${view}`;
   }
 
 
@@ -720,6 +722,21 @@ export function createStage(opts = {}) {
     activeKey = key;
     resetIdle();
     const view = store?.route?.view || 'load';
+    if (view === 'economy' && store && store.model) {
+      // Economy is a dormant 2D dashboard: dispose any stale 3D scene and
+      // leave the stage empty so leaving it rebuilds the next route cleanly.
+      if (scene) disposeCurrent();
+      activeKey = key;
+      lastRows = store.rows;
+      lastScale = store.scale;
+      lastSelected = store?.selected ?? null;
+      lastHoverId = store?.hover ?? null;
+      syncItems();
+      hideAllLabels();
+      buildLegend();
+      invalidate();
+      return;
+    }
     let sc;
     if (!store || !store.model || view === 'load') {
       sc = createLoadScene(resources);
@@ -727,10 +744,15 @@ export function createStage(opts = {}) {
       sc = createWarsScene(resources, { model: store.model, store });
     } else if (view === 'war') {
       const w = store.route.w;
-      sc = store.model.wars[w] ? createWarScene(resources, { model: store.model, store, w }) : createLoadScene(resources);
+      sc = store.model.wars?.[w] ? createWarScene(resources, { model: store.model, store, w }) : createLoadScene(resources);
+    } else if (view === 'battle') {
+      const { w, b } = store.route;
+      const battle = store.model.wars?.[w]?.battles?.[b];
+      sc = battle
+        ? createBattleScene(resources, { model: store.model, w, b, portrait: window.innerWidth < 720 })
+        : createLoadScene(resources);
     } else {
-      const w = store.route.w, b = store.route.b;
-      sc = createBattleScene(resources, { model: store.model, w, b, portrait: window.innerWidth < 720 });
+      sc = createLoadScene(resources);
     }
     scene = sc;
     root.add(sc.group);
@@ -817,7 +839,9 @@ export function createStage(opts = {}) {
   function rebuildForResize() {
     if (!scene || disposed) return;
     const key = currentKey();
+    const view = store?.route?.view || 'load';
     disposeCurrent();
+    if (view === 'economy') return;
     buildCurrent(key, { instantCamera: true, noEntrance: true });
   }
 
@@ -829,6 +853,7 @@ export function createStage(opts = {}) {
       modelRef = store.model;
       modelVersion++;
     }
+    if ((store.route?.view || 'load') === 'economy') return;
     const key = currentKey();
     if (sinking) {
       if (key === activeKey) {

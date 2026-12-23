@@ -1,3 +1,5 @@
+import { buildEconomy, economyRowsFor } from './economyModel.js';
+
 export const isShip = name => /frigate|man_?o_?war|transport|ironclad|cruiser|raider|monitor|battleship|dreadnought|destroyer|submarine|carrier|galley/i.test(name);
 
 export function family(name) {
@@ -46,7 +48,7 @@ function engagement(war, battle, i) {
   };
 }
 
-export function buildModel({ date, player, wars: records }) {
+export function buildModel({ date, player, wars: records, economy }) {
   const totals = { wars: records.length, active: 0, previous: 0, battles: 0, land: 0, naval: 0, empty: 0 };
   let maxSideLoss = 0;
   const wars = records.map((war, i) => {
@@ -69,7 +71,7 @@ export function buildModel({ date, player, wars: records }) {
     maxSideLoss = Math.max(maxSideLoss, ...landLoss);
     return { i, war, name: war.name.trim() || '(unnamed war)', battles, landLoss, navalLoss, wins, lossTotal };
   });
-  return { date, player, wars, totals, maxSideLoss };
+  return { date, player, wars, totals, maxSideLoss, economy: buildEconomy(economy) };
 }
 
 const order = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
@@ -86,6 +88,7 @@ const compare = {
 };
 
 export function rowsFor(store, wars = store.route.view === 'wars') {
+  if (store.route.view === 'economy') return economyRowsFor(store);
   const { model, route, filter, hideEmpty, query, sort, warSort } = store;
   const reverse = wars ? store.warsReverse : store.battlesReverse;
   const key = wars ? sort : warSort;

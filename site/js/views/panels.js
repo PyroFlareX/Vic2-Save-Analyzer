@@ -1,12 +1,16 @@
 import { renderLedger } from './ledger.js';
 import { renderDossier } from './dossier.js';
+import { renderEconomyDashboard, renderEconomyDossier } from './economy.js';
 import { effectiveSelected } from '../dom.js';
 
-export function createPanels({ ledger, dossier, change, hover, open, step }) {
-  const api = { change, hover, open, step };
+export function createPanels({ ledger, dossier, change, hover, open, step, select }) {
+  const api = { change, hover, open, step, select };
   let selected, hovered;
   const row = id => id == null ? null : ledger.querySelector(`[data-row-id="${id}"]`);
   const reveal = id => row(id)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  const isEconomy = store => store.route.view === 'economy';
+  const renderLedgerView = store => isEconomy(store) ? renderEconomyDashboard(store, api) : renderLedger(store, api);
+  const renderDossierView = store => isEconomy(store) ? renderEconomyDossier(store, api) : renderDossier(store, api);
 
   function render(store) {
     const active = document.activeElement;
@@ -17,8 +21,8 @@ export function createPanels({ ledger, dossier, change, hover, open, step }) {
     hovered = store.hover;
     ledger.classList.toggle('is-2d', is2d);
     dossier.classList.toggle('is-2d', is2d);
-    ledger.replaceChildren(renderLedger(store, api));
-    dossier.replaceChildren(renderDossier(store, api));
+    ledger.replaceChildren(renderLedgerView(store));
+    dossier.replaceChildren(renderDossierView(store));
     if (key) {
       const replacement = ledger.querySelector(`[data-fk="${key}"]`);
       replacement?.focus({ preventScroll: true });
@@ -41,7 +45,7 @@ export function createPanels({ ledger, dossier, change, hover, open, step }) {
     const current = row(selected);
     current?.classList.add('is-selected');
     current?.setAttribute('aria-current', 'true');
-    dossier.replaceChildren(renderDossier(store, api));
+    dossier.replaceChildren(renderDossierView(store));
     // The 2D view scrolls as one page; keep its heading in view.
     if (store.mode === '3d') {
       const previous = ledger.querySelector('button.row[tabindex="0"]');

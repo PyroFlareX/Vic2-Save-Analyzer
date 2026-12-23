@@ -3,7 +3,8 @@
 A Victoria 2 save analyzer. Originally a C++/Vulkan/ImGui desktop app; now a
 static browser app that parses `.v2` saves locally inside a WebAssembly parser
 and shows wars, battles, casualties, and armies in an interactive 3D "War
-Cabinet".
+Cabinet", plus economic analysis of world prices, budget, production and
+population classes.
 
 Production URL: **https://vic2save.thelongcentury.com**
 
@@ -16,9 +17,14 @@ Static site in `site/`, no deploy build step required:
   `parseSaveBytes`, `formatDate`)
 - `site/parser.wasm` — Rust parser compiled to WebAssembly; tries strict UTF-8
   and falls back to Windows-1252, extracts `active_war` / `previous_war`,
-  battles, units, dates and player tag
+  battles, units, dates and player tag, plus the player economy: world-market
+  prices and price history, treasury/budget/trade/stockpile, RGO and factory
+  production, and player-owned provinces and pop classes
 - `site/js/main.js`, `model.js` — local loading, navigation and loss/strength
   calculations
+- `site/js/economyModel.js`, `site/js/views/economy.js` — economy view-model and
+  Overview / Prices / Production / Population dashboard with dossiers and SVG
+  price charts
 - `site/js/views/`, `site/js/dom.js` — searchable ledger, campaign dossiers and
   unit comparisons
 - `site/js/stage/` — interactive 3D table, campaigns and army formations
@@ -26,7 +32,8 @@ Static site in `site/`, no deploy build step required:
 - `site/vendor/`, `site/fonts/` — bundled Three.js r188 with OrbitControls
   (MIT) and local Libre Caslon Display / Alegreya Sans fonts (OFL), with
   licenses
-- `site/sample.v2` — sample save
+- `site/sample.v2` — sample war-only save
+- `site/economy-sample.v2` — compact economy fixture used by the tests
 
 ### Run locally
 
@@ -38,8 +45,10 @@ npm run serve       # python3 -m http.server 8765 -d site
 The whole `site/` directory must be served over HTTP(S), including its ES
 modules, `parser.wasm` and fonts. No CDN is used. Drop an extracted `.v2` file
 anywhere, or load the sample. The cabinet reads UTF-8 and Windows-1252 saves.
-Select a piece twice to open it, or open a ledger row directly. Press `?` for
-shortcuts. The 2D Ledger works without WebGL2.
+Select a piece twice to open it, or open a ledger row directly. Use the Wars /
+Economy switch to open the Economy dashboard, then Overview, Prices, Production
+and Population; select a row to see details. Press `?` for shortcuts. The 2D
+Ledger works without WebGL2.
 
 The table shows schematic formations, not geographic positions. Land casualties
 and naval losses are separate. First date is the earliest recorded belligerent
@@ -55,7 +64,7 @@ rustup target add wasm32-unknown-unknown
 npm run build:wasm
 ```
 
-This writes `site/parser.wasm` (≈81 KB). Parser regression tests:
+This writes `site/parser.wasm` (≈159 KB). Parser regression tests:
 
 ```sh
 npm test
