@@ -564,19 +564,40 @@ async function main() {
       assert.ok(econOverflow.scrollWidth <= econOverflow.width, `mobile economy ${section} overflow: ${econOverflow.scrollWidth} > ${econOverflow.width}`);
     }
 
-    // The economy observatory stays 3D even when the War Cabinet is in 2D Ledger mode.
+    // The display-mode picker also works in the economy view: 2D hides the observatory and stacks the panels; 3D restores it.
     await page.setViewportSize({ width: 1440, height: 900 });
+    await page.evaluate(() => { location.hash = '#/economy'; });
+    await page.waitForFunction(() => document.body.dataset.economySection === 'overview');
+    await page.waitForSelector('.econ-observatory canvas', { state: 'visible' });
+    await page.waitForSelector('#mode-switch', { state: 'visible' });
+    await page.click('#ledger-mode');
+    await page.waitForSelector('body[data-mode="2d"]');
+    await page.waitForFunction(() => document.querySelectorAll('.econ-observatory, .econ-observatory-slot').length === 0);
+    assert.equal(await page.locator('.econ-observatory canvas').count(), 0, '2D economy hides the 3D observatory');
+    assert.equal(await page.evaluate(() => window.__vic2.stage === null), true, 'war stage disposes in 2D');
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('#panels')).flexDirection), 'column', '2D economy panels stack');
+    assert.ok(await page.isVisible('#economy-dashboard'), '2D economy dashboard visible');
+    await page.click('#table-mode');
+    await page.waitForSelector('body[data-mode="3d"]');
+    await page.waitForSelector('.econ-observatory canvas', { state: 'visible' });
+
+    // A 2D War Cabinet view carries into the economy; the picker can restore 3D from there.
     await page.click('#wars-nav');
     await page.waitForSelector('body[data-view="wars"]');
     await page.click('#ledger-mode');
     await page.waitForSelector('body[data-mode="2d"]');
     await page.click('#economy-nav');
-    await page.waitForSelector('.econ-observatory canvas', { state: 'visible' });
-    assert.equal(await page.evaluate(() => document.body.dataset.mode), '2d');
+    await page.waitForFunction(() =>
+      window.__vic2.store.route.view === 'economy' && document.body.dataset.mode === '2d');
+    await page.waitForSelector('#economy-dashboard');
+    assert.equal(await page.locator('.econ-observatory canvas').count(), 0, '2D economy stays 2D when entered from 2D wars');
     assert.ok(await page.evaluate(() => window.__vic2.stage === null), 'war stage stays 2D');
+    await page.waitForSelector('#mode-switch', { state: 'visible' });
+    await page.click('#table-mode');
+    await page.waitForSelector('body[data-mode="3d"]');
+    await page.waitForSelector('.econ-observatory canvas', { state: 'visible' });
     await page.click('#wars-nav');
     await page.waitForSelector('body[data-view="wars"]');
-    await page.click('#table-mode');
     await page.waitForFunction(() => window.__vic2.stage && document.body.dataset.mode === '3d');
     await settle(page);
 
@@ -675,7 +696,8 @@ async function main() {
       assert.equal(await fallbackPage.evaluate(() => window.__vic2.stage === null), true);
       assert.match(await fallbackPage.innerText('#economy-dashboard'), /10,001/);
       assert.equal(await fallbackPage.locator('.econ-observatory canvas').count(), 0, '3D observatory not created without WebGL2');
-      assert.match(await fallbackPage.innerText('.econ-observatory-placeholder'), /WebGL2/);
+      assert.equal(await fallbackPage.locator('.econ-observatory-slot, .econ-observatory').count(), 0, '2D economy omits the observatory slot without WebGL2');
+      assert.match(await fallbackPage.innerText('#notice'), /WebGL2/);
       assert.equal(fallbackRequests.some(url => url.endsWith('/three.bundle.min.js')), false, 'Three bundle not requested for economy fixture');
       await fallbackPage.click('#econ-tab-rankings');
       await fallbackPage.waitForFunction(() =>
@@ -687,6 +709,11 @@ async function main() {
       assert.match(await fallbackPage.innerText('#econ-rows'), /ENG/);
       assert.equal(await fallbackPage.locator('.econ-observatory canvas').count(), 0, 'rankings has no 3D canvas without WebGL2');
       assert.equal(fallbackRequests.some(url => url.endsWith('/three.bundle.min.js')), false, 'Three bundle not requested for rankings fallback');
+      await fallbackPage.click('#table-mode');
+      await fallbackPage.waitForFunction(() => document.body.dataset.mode === '2d');
+      assert.equal(await fallbackPage.locator('.econ-observatory canvas').count(), 0, 'requesting 3D without WebGL2 keeps the 2D economy');
+      assert.match(await fallbackPage.innerText('#notice'), /WebGL2/);
+      assert.equal(fallbackRequests.some(url => url.endsWith('/three.bundle.min.js')), false, 'Three bundle not requested when 3D is unavailable');
       assert.deepEqual(fallbackErrors, [], `fallback page errors: ${fallbackErrors.join(' | ')}`);
     } finally {
       await fallbackBrowser.close();

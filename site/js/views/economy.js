@@ -761,7 +761,7 @@ export function renderEconomyDashboard(store, api) {
     inner.append(rankingControls(store, api, economy));
   }
 
-  if (section === 'overview' || section === 'rankings' || availableRows(economy, section)) {
+  if (store.mode !== '2d' && (section === 'overview' || section === 'rankings' || availableRows(economy, section))) {
     inner.append(observatorySlot(section));
   }
 

@@ -42,8 +42,11 @@ function setObservatoryNote(slot, text) {
   const note = slot.querySelector('.econ-observatory-note');
   if (note) note.textContent = text;
 }
+function economyObservatoryWanted(store) {
+  return store.route?.view === 'economy' && store.model?.economy?.available === true && store.mode !== '2d';
+}
 async function syncEconomyObservatory(store) {
-  const wanted = store.route?.view === 'economy' && store.model?.economy?.available === true;
+  const wanted = economyObservatoryWanted(store);
   if (!wanted) {
     destroyEconomy3d();
     return;
@@ -78,7 +81,7 @@ async function syncEconomyObservatory(store) {
     if (currentSlot) setObservatoryNote(currentSlot, '3D observatory could not start — showing 2D charts below.');
     return;
   }
-  if (!(store.route?.view === 'economy' && store.model?.economy?.available === true)) {
+  if (!economyObservatoryWanted(store)) {
     destroyEconomy3d();
     return;
   }
@@ -296,6 +299,8 @@ async function setMode(mode, persist = true) {
   if (mode === '2d') {
     stage?.dispose();
     stage = null;
+  } else if (store.route.view === 'economy') {
+    if (!hasWebGL2()) return fallback('WebGL2 unavailable. Showing the 2D Ledger.');
   } else if (!stage) {
     try {
       const gl = canvas.getContext('webgl2', { antialias: true, alpha: false });

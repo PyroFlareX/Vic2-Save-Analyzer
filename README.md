@@ -36,7 +36,7 @@ A **country-tag selector covers every tag** found in the save, with the player's
 | **Production** | RGO and factory production | Industrial Skyline |
 | **Population** | Population classes and provinces | Social Stratigraphy |
 
-The observatory is interactive: orbit, zoom, and click to select or navigate. It stays 3D in 2D Ledger mode when WebGL2 is available; without WebGL2, charts are shown instead.
+The observatory is interactive: orbit, zoom, and click to select or navigate. The **Table (3D) / Ledger (2D)** switch works in both the wars and economy views: Ledger (2D) hides the 3D observatory and stacks the panels so the tables are easier to scan. Without WebGL2, the app starts in 2D mode and charts are shown instead.
 
 ## 🚀 Quick start
 
@@ -180,7 +180,7 @@ npm run deploy
 - **Extract compressed saves first.** Your own files must be plain-text `.v2`; only the built-in example is decompressed by the app.
 - **The example needs `DecompressionStream`.** In a browser without it, open a local `.v2` file instead.
 - **No cloud upload or storage.** Everything happens in the browser.
-- **The 3D views need WebGL2.** War views offer a 2D Ledger, and the economy falls back to charts.
+- **The 3D views need WebGL2.** Both the War Cabinet and the economy observatory offer a 2D mode through the **Table (3D) / Ledger (2D)** switch; without WebGL2 the app starts in 2D mode and charts are shown instead.
 
 ## 🏺 Legacy C++ desktop app
 
