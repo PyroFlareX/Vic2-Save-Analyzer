@@ -458,6 +458,114 @@ a.row-link:hover { color: var(--brass-hi); text-decoration: underline; }
 .econ-rows { display: flex; flex-direction: column; min-width: 0; }
 .econ-rows > button.row:first-child { border-top: 0; }
 
+.econ-rank-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 0; }
+.econ-rank-field { min-width: 0; max-width: 100%; }
+.econ-rank-field select { min-width: 150px; max-width: 100%; }
+.econ-rank-desc { font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
+
+.econ-rank-num {
+  flex: none;
+  min-width: 2.6em;
+  color: var(--brass-hi);
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+.econ-kind-player { border-color: #6fc2a888; color: #a5e0cc; }
+.econ-rank-bar {
+  display: block;
+  flex: 1 1 80px;
+  min-width: 40px;
+  height: 8px;
+  overflow: hidden;
+  background: #2a231b;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+}
+.econ-rank-fill {
+  display: block;
+  height: 100%;
+  border-radius: 1px;
+  background: linear-gradient(90deg, #8b6d38, #f0d48a);
+}
+.econ-rank-fill.is-negative { background: linear-gradient(90deg, #8a3d2e, #dda08d); }
+.econ-row-rankings .row-bottom { align-items: center; gap: 4px 8px; }
+
+.econ-rank-preview { gap: 6px; }
+.rank-preview-list { display: flex; flex-direction: column; gap: 2px; }
+.rank-preview-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(48px, 120px) auto;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+  padding: 4px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  line-height: 18px;
+}
+.rank-preview-row:first-child { border-top: 0; }
+.rank-preview-tag { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.rank-preview-val { white-space: nowrap; font-variant-numeric: tabular-nums lining-nums; }
+
+.rank-dossier-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.rank-category-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+.rank-category-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 9px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: #00000026;
+}
+.rank-category-card.is-active { border-color: #c9a24b88; box-shadow: inset 0 0 0 1px #c9a24b33; }
+.rank-category-title {
+  margin: 0;
+  font: 700 11px/15px Alegreya, system-ui, sans-serif;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+  color: var(--brass-hi);
+  overflow-wrap: anywhere;
+}
+.rank-category-rows { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rank-category-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 18px;
+}
+.rank-category-tag { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rank-category-val { white-space: nowrap; font-variant-numeric: tabular-nums lining-nums; }
+.rank-category-player { margin: 0; font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
+
+.rank-compare-list { display: flex; flex-direction: column; gap: 2px; }
+.rank-compare-row {
+  display: grid;
+  grid-template-columns: minmax(0, 150px) auto minmax(48px, 1fr) auto;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+  padding: 4px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  line-height: 18px;
+}
+.rank-compare-row:first-child { border-top: 0; }
+.rank-compare-row.is-active { color: var(--brass-hi); }
+.rank-compare-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rank-compare-rank { white-space: nowrap; color: var(--brass-hi); font-variant-numeric: tabular-nums lining-nums; }
+.rank-compare-val { white-space: nowrap; font-variant-numeric: tabular-nums lining-nums; }
+
 .sparkline {
   display: block;
   flex: none;
@@ -521,11 +629,20 @@ a.row-link:hover { color: var(--brass-hi); text-decoration: underline; }
   .econ-tag-row { gap: 5px 8px; }
   .econ-tag-field { flex: 1 1 100%; }
   .econ-tag-field select { width: 100%; }
+  .econ-rank-controls { align-items: flex-start; }
+  .econ-rank-field { flex: 1 1 100%; }
+  .econ-rank-field select { width: 100%; }
   .econ-bar { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; }
   .econ-bar-track { grid-column: 1 / -1; grid-row: 2; }
   .econ-mover .sparkline { width: 64px; }
   .sparkline { width: 64px; height: 22px; }
   .econ-province-table td:last-child { grid-column: 1 / -1; color: var(--paper-dim); }
+  .rank-preview-row { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .rank-preview-row .econ-rank-bar { grid-column: 2 / -1; grid-row: 2; width: 100%; }
+  .rank-category-grid { grid-template-columns: minmax(0, 1fr); }
+  .rank-compare-row { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .rank-compare-row .econ-rank-bar { grid-column: 1 / -1; grid-row: 2; width: 100%; }
+  .rank-compare-val { grid-column: 3; grid-row: 1; }
 }
 
 /* ---------- 3D economic observatory ---------- */

@@ -174,7 +174,7 @@ function parseRoute() {
   if (!store.model || level === 'load') return { view: 'load' };
   if (level === 'economy') {
     const requested = wi || 'overview';
-    const valid = requested === 'overview' || ['prices', 'production', 'pops'].includes(requested);
+    const valid = requested === 'overview' || ['rankings', 'prices', 'production', 'pops'].includes(requested);
     return { view: 'economy', section: valid ? requested : 'overview' };
   }
   if (level !== 'war' || !/^\d+$/.test(wi) || !store.model.wars[+wi]) return { view: 'wars' };

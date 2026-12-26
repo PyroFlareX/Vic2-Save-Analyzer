@@ -4,7 +4,7 @@
 // contents when the section or visible row set changes.
 
 import * as THREE from '../vendor/three.bundle.min.js';
-import { economyForStore, fmtMoney, fmtPrice, fmtQty, fmtPct } from './economyModel.js';
+import { economyForStore, fmtMoney, fmtPrice, fmtQty, fmtPct, rankingCategory, rankingSummary, resolveRankingMetric } from './economyModel.js';
 
 const TAU = Math.PI * 2;
 const REDUCED_MOTION = typeof matchMedia === 'function' &&
@@ -30,24 +30,27 @@ const SERIES = [0xc9a24b, 0x4c86b8, 0xc8553d, 0x7fa88b, 0xd8b87a, 0x8b7bb8, 0x6f
 
 const TITLES = {
   overview: 'Economic Observatory',
+  rankings: 'Balance of Power',
   prices: 'Market Tides',
   production: 'Industrial Skyline',
   pops: 'Social Stratigraphy'
 };
 const HINTS = {
   overview: 'Treasury · Budget · Industry · Society · Markets. Click a sector to explore.',
+  rankings: 'Tags ranked by the selected category. The emerald beacon marks the player.',
   prices: 'Each ribbon is a good; height is relative price, depth is the goods ledger.',
   production: 'Towers rise with income. Brass silos are RGOs; slate stacks are factories.',
   pops: 'Class pillars rise with population; outer markers are provinces.'
 };
 const VIEWS = {
   overview: { pos: [9.2, 7.9, 12.6], target: [0, 1.5, 0.1] },
+  rankings: { pos: [9.4, 8.0, 12.8], target: [0, 1.65, -0.2] },
   prices: { pos: [9.0, 7.0, 11.8], target: [0, 1.35, 0] },
   production: { pos: [8.4, 6.6, 11.2], target: [0, 1.45, 0] },
   pops: { pos: [8.4, 7.4, 11.4], target: [0, 1.55, 0] }
 };
-const BASE_RADIUS = { overview: 9.2, prices: 8.2, production: 8.0, pops: 8.0 };
-const MAX_ITEMS = { prices: 10, production: 12, pops: 12 };
+const BASE_RADIUS = { overview: 9.2, rankings: 8.8, prices: 8.2, production: 8.0, pops: 8.0 };
+const MAX_ITEMS = { rankings: 10, prices: 10, production: 12, pops: 12 };
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const safeNum = (value, fallback = 0) => {
@@ -807,6 +810,119 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
     }
   }
 
+  // ---------- Rankings "Balance of Power" ----------
+  function buildRankings(economy, rows) {
+    const n = rows.length;
+    if (!n) return;
+    const playerTag = economy.player || '';
+    const metricId = resolveRankingMetric(economy.rankingMetric);
+    const summary = rankingSummary(economy, metricId);
+    const maxAbs = Math.max(1e-9, ...rows.map(row => Math.abs(safeNum(row.value))));
+    const spacing = Math.min(1.35, 10.4 / Math.max(1, n - 1));
+
+    rows.forEach((row, index) => {
+      const x = (index - (n - 1) / 2) * spacing;
+      const z = 1.65 - Math.abs(x) * 0.12;
+      const value = safeNum(row.value);
+      const h = 0.7 + 4.1 * Math.sqrt(clamp(Math.abs(value) / maxAbs, 0, 1));
+      const isPlayer = row.isPlayer || (playerTag && row.tag === playerTag);
+      const rank = row.rank ?? index + 1;
+      const negative = Number(value) < 0;
+      const color = isPlayer
+        ? PALETTE.emerald
+        : negative
+          ? PALETTE.copper
+          : rank === 1
+            ? PALETTE.brassHi
+            : rank === 2
+              ? PALETTE.slate
+              : rank === 3
+                ? PALETTE.copper
+                : PALETTE.factoryDark;
+      const haloColor = isPlayer ? 0x6fc2a8 : rank === 1 ? PALETTE.brassHi : rank === 2 ? 0xd7d3c4 : rank === 3 ? 0xe0956e : PALETTE.brass;
+
+      const group = new THREE.Group();
+      group.position.set(x, 0.08, z);
+      world.add(group);
+      const item = { id: row.i, group, materials: [], labels: [], marker: null, markerScale: 1, scaleOnSelect: true };
+      worldRows.push(item);
+
+      addDais(group, item, 0.6, 6, 0.1);
+      const bodyH = Math.max(0.28, h - 0.5);
+      const body = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.29, 0.39, bodyH, 6),
+        rowMat(item, color, { roughness: 0.38, metalness: 0.62, emissive: color, emissiveIntensity: isPlayer ? 0.34 : 0.16 })
+      );
+      body.position.y = 0.15 + bodyH / 2;
+      group.add(body);
+
+      const bands = Math.min(3, Math.max(1, Math.ceil(bodyH / 1.05)));
+      for (let b = 0; b < bands; b++) {
+        const band = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.33, 0.33, 0.044, 18, 1, true),
+          rowMat(item, isPlayer ? PALETTE.brassHi : PALETTE.brass, {
+            metalness: 0.85, roughness: 0.25, emissive: PALETTE.brass, emissiveIntensity: 0.35
+          })
+        );
+        band.position.y = 0.18 + bodyH * ((b + 1) / (bands + 1));
+        group.add(band);
+      }
+
+      const cap = new THREE.Mesh(
+        new THREE.CylinderGeometry(0, 0.4, 0.4, 6),
+        rowMat(item, isPlayer ? PALETTE.brassHi : rank <= 3 ? PALETTE.brass : PALETTE.factory, {
+          metalness: 0.55, roughness: 0.4, emissive: 0x2d2410, emissiveIntensity: 0.25
+        })
+      );
+      cap.position.y = 0.15 + bodyH + 0.2;
+      group.add(cap);
+
+      const orbY = 0.15 + bodyH + 0.4 + 0.18;
+      const orb = new THREE.Mesh(
+        sphereGeometry(0.14, 12, 8),
+        rowMat(item, isPlayer ? 0x6fc2a8 : PALETTE.brassHi, {
+          metalness: 0.7, roughness: 0.2, emissive: isPlayer ? 0x6fc2a8 : PALETTE.brassHi, emissiveIntensity: 1.1
+        })
+      );
+      orb.position.y = orbY;
+      group.add(orb);
+      item.marker = orb;
+      addRowHalo(item, haloColor, orbY, isPlayer ? 1.8 : 1.35, isPlayer ? 0.62 : 0.48);
+      addLabel(`#${rank} ${row.tag}`, row.formatted || '—', new THREE.Vector3(x, 0.08 + orbY + 0.34, z), {
+        rowId: row.i, priority: (isPlayer ? 160 : 100) - index
+      });
+      addPickBox(group, 1.15, h + 0.9, 1.3, 0, (h + 0.9) / 2, 0, { type: 'row', id: row.i });
+    });
+
+    // A floating world core anchors the scene behind the podium row.
+    const globe = new THREE.Group();
+    globe.position.set(0, 2.3, -2.65);
+    world.add(globe);
+    const core = new THREE.Mesh(
+      sphereGeometry(0.78, 12, 8),
+      makeMat(PALETTE.emerald, {
+        transparent: true, opacity: 0.24, roughness: 0.1, metalness: 0.2,
+        emissive: 0x2d6b5b, emissiveIntensity: 0.55, depthWrite: false, side: THREE.DoubleSide
+      })
+    );
+    globe.add(core);
+    for (const tilt of [0.32, -0.46]) {
+      const ring = new THREE.Mesh(
+        new THREE.CylinderGeometry(1.12, 1.12, 0.032, 48, 1, true),
+        makeMat(PALETTE.brassHi, {
+          metalness: 0.8, roughness: 0.25, transparent: true, opacity: 0.42,
+          emissive: PALETTE.brass, emissiveIntensity: 0.5, side: THREE.DoubleSide
+        })
+      );
+      ring.rotation.set(tilt, tilt * 0.6, 0);
+      globe.add(ring);
+    }
+    addHaloTo(globe, 0x6fc2a8, 0, 0, 0, 2.8, 0.32);
+    addLabel('World', `${fmtQty(summary.tagCount)} tags`, new THREE.Vector3(0, 3.75, -2.65), {
+      priority: 220, className: 'is-core'
+    });
+  }
+
   // ---------- Overview diorama ----------
   function buildOverview(economy) {
     const country = economy.country;
@@ -1030,6 +1146,7 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
     if (section === 'prices') buildPrices(rows);
     else if (section === 'production') buildProduction(rows, radius);
     else if (section === 'pops') buildPops(economy, rows);
+    else if (section === 'rankings') buildRankings(economy, rows);
     else buildOverview(economy);
     needsRender = true;
   }
@@ -1083,6 +1200,9 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
       if (total > MAX_ITEMS.production) hintText += ` Top ${MAX_ITEMS.production} producers shown.`;
     } else if (section === 'pops' && economy.pops?.types?.length > MAX_ITEMS.pops) {
       hintText += ` Top ${MAX_ITEMS.pops} classes shown.`;
+    } else if (section === 'rankings') {
+      const ranking = rankingSummary(economy, resolveRankingMetric(economy.rankingMetric));
+      if (ranking.rankedCount > MAX_ITEMS.rankings) hintText += ` Top ${MAX_ITEMS.rankings} tags shown.`;
     }
     titleEl.textContent = titleText;
     hintEl.textContent = hintText;
@@ -1102,9 +1222,18 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
       ];
     } else if (section === 'pops' && economy.pops) {
       chips = [`${fmtQty(economy.pops.total)} people`, `Literacy ${fmtPct(economy.pops.literacy)}`, `${economy.pops.types.length} classes`];
+    } else if (section === 'rankings') {
+      const metric = resolveRankingMetric(economy.rankingMetric);
+      const category = rankingCategory(metric);
+      const summary = rankingSummary(economy, metric);
+      chips = [category.label, `${fmtQty(summary.tagCount)} tags`];
+      if (summary.playerTag) {
+        chips.push(`Player ${summary.playerTag}${summary.playerRank ? ` #${fmtQty(summary.playerRank)}` : ''}`);
+      }
+      if (summary.leader) chips.push(`Leader ${summary.leader.tag} ${summary.leader.formatted}`);
     }
     const selectedTag = economy.selectedTag || economy.tag || '';
-    if (selectedTag) chips = [selectedTag, ...chips];
+    if (selectedTag && section !== 'rankings') chips = [selectedTag, ...chips];
     setChips(chips);
     const summary = chips.join(' · ');
     canvas.setAttribute('aria-label', `${titleText}. ${summary}. Interactive 3D visualization; drag to orbit, scroll to zoom.`);
@@ -1156,7 +1285,7 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
     });
     const placed = [];
     const offsets = [0, 28, -28, 56, -56, 84, -84];
-    const limit = ({ overview: 6, prices: 7, production: 7, pops: 7 })[lastSection] ?? 7;
+    const limit = ({ overview: 6, rankings: 8, prices: 7, production: 7, pops: 7 })[lastSection] ?? 7;
     let shown = 0;
     for (const label of ordered) {
       const isFocus = label.rowId != null && (label.rowId === currentSelected || label.rowId === currentHover);
@@ -1243,9 +1372,10 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
     const section = store.route?.section || 'overview';
     const rows = section === 'overview' ? [] : (store.rows || []);
     const display = section === 'overview' ? [] : displayRows(rows, store.selected, MAX_ITEMS[section] || 10);
-    const rowSig = display.map(row => `${row.i}:${row.kind}:${row.name}`).join('|');
+    const metric = economy.rankingMetric || '';
+    const rowSig = display.map(row => `${row.i}:${row.kind}:${row.name}:${row.formatted ?? ''}`).join('|');
     const tag = economy.selectedTag || '';
-    const key = `${section}|${raw === lastEconomy ? 'e' : 'n'}|${tag}|${rowSig}`;
+    const key = `${section}|${raw === lastEconomy ? 'e' : 'n'}|${tag}|${metric}|${rowSig}`;
     if (key !== sceneKey) {
       const sectionChanged = section !== lastSection;
       const modelChanged = raw !== lastEconomy;

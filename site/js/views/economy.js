@@ -5,6 +5,7 @@ import { h } from '../dom.js';
 import {
   ECONOMY_SECTIONS, economySection, economySortOptions, defaultEconomySort,
   economyForStore, economyTags,
+  RANKING_CATEGORIES, formatRankingValue, rankingCategory, rankingEntries, rankingSummary, resolveRankingMetric,
   focusLabel,
   fmtMoney, fmtPrice, fmtQty, fmtPct, fmtSignedPrice, fmtSignedPct
 } from '../economyModel.js';
@@ -202,6 +203,7 @@ function attachRowEvents(container, api) {
 }
 
 function sectionTotal(economy, section) {
+  if (section === 'rankings') return rankingEntries(economy).length;
   if (section === 'prices') return economy.market?.prices?.length ?? 0;
   if (section === 'production') {
     return (economy.production?.rgo?.byGood?.length ?? 0) +
@@ -211,11 +213,40 @@ function sectionTotal(economy, section) {
   return 0;
 }
 
-function econRowButton(row, section, stopId, selected, hovered, api) {
+function econRowButton(row, section, stopId, selected, hovered, api, extras = {}) {
   const cls = rowClass('row econ-row econ-row-' + section, null, row.i === selected, row.i === hovered);
   let top;
   let bottom;
-  if (section === 'prices') {
+  if (section === 'rankings') {
+    const rankText = row.rank == null ? '—' : `#${fmtQty(row.rank)}`;
+    const value = Number(row.value);
+    const maxValue = Math.max(1, Number(extras.maxValue) || 1);
+    const width = row.value == null || !Number.isFinite(value)
+      ? 0
+      : Math.max(0, Math.min(1, Math.abs(value) / maxValue)) * 100;
+    const facts = [
+      row.metrics?.treasury != null ? `Treasury ${fmtMoney(row.metrics.treasury)}` : null,
+      row.metrics?.population != null ? `Pop ${fmtQty(row.metrics.population)}` : null,
+      row.metrics?.income != null ? `Income ${fmtMoney(row.metrics.income)}` : null
+    ].filter(Boolean);
+    top = h('span', { class: 'row-top' },
+      h('span', { class: 'row-name-wrap' },
+        h('span', { class: 'econ-rank-num', text: rankText }),
+        h('span', { class: 'row-name', text: row.name }),
+        row.isPlayer ? h('span', { class: 'econ-kind econ-kind-player', text: 'Player' }) : null
+      ),
+      h('span', { class: 'row-num', text: row.formatted || '—' })
+    );
+    bottom = h('span', { class: 'row-bottom' },
+      h('span', { class: 'econ-rank-bar', 'aria-hidden': 'true' },
+        h('span', {
+          class: 'econ-rank-fill' + (value < 0 ? ' is-negative' : ''),
+          style: { width: width.toFixed(1) + '%' }
+        })
+      ),
+      facts.length ? h('span', { class: 'row-tags', title: facts.join(' · '), text: facts.join(' · ') }) : null
+    );
+  } else if (section === 'prices') {
     const trend = row.change > 0 ? 'is-up' : row.change < 0 ? 'is-down' : '';
     top = h('span', { class: 'row-top' },
       h('span', { class: 'row-name-wrap' }, h('span', { class: 'row-name', text: row.label })),
@@ -277,6 +308,7 @@ function econRowButton(row, section, stopId, selected, hovered, api) {
 }
 
 function economyToolbar(store, api, section, economy) {
+  const isRankings = section === 'rankings';
   const options = economySortOptions(section);
   const current = options.some(option => option.value === store.economySort)
     ? store.economySort
@@ -288,20 +320,24 @@ function economyToolbar(store, api, section, economy) {
     'data-fk': 'econ-search',
     placeholder: section === 'prices' ? 'Search goods'
       : section === 'production' ? 'Search production'
-        : 'Search population',
+        : section === 'rankings' ? 'Search country tags'
+          : 'Search population',
     'aria-label': 'Search ' + economySection(section).label.toLowerCase(),
     autocomplete: 'off',
     spellcheck: 'false',
     value: store.economyQuery || '',
     oninput: event => api.change({ economyQuery: event.target.value })
   });
-  const select = h('select', {
-    id: 'econ-sort',
-    'data-fk': 'econ-sort',
-    'aria-label': 'Sort ' + economySection(section).label.toLowerCase(),
-    value: current,
-    onchange: event => api.change({ economySort: event.target.value })
-  }, options.map(option => h('option', { value: option.value, text: option.label })));
+  const sortControl = isRankings ? null : h('label', { class: 'field' },
+    h('span', { class: 'field-label', text: 'Sort' }),
+    h('select', {
+      id: 'econ-sort',
+      'data-fk': 'econ-sort',
+      'aria-label': 'Sort ' + economySection(section).label.toLowerCase(),
+      value: current,
+      onchange: event => api.change({ economySort: event.target.value })
+    }, options.map(option => h('option', { value: option.value, text: option.label })))
+  );
   const reverse = h('button', {
     type: 'button',
     id: 'econ-reverse',
@@ -320,13 +356,82 @@ function economyToolbar(store, api, section, economy) {
   return h('div', { class: 'toolbar' },
     search,
     h('div', { class: 'toolbar-row' },
-      h('label', { class: 'field' },
-        h('span', { class: 'field-label', text: 'Sort' }),
-        select
-      ),
+      sortControl,
       reverse,
       count
     )
+  );
+}
+
+function rankingControls(store, api, economy) {
+  const metric = resolveRankingMetric(store.economySort);
+  const category = rankingCategory(metric);
+  const summary = rankingSummary(economy, metric);
+  return h('div', { class: 'econ-rank-controls', id: 'econ-rank-controls' },
+    h('label', { class: 'field econ-rank-field' },
+      h('span', { class: 'field-label', text: 'Ranking category' }),
+      h('select', {
+        id: 'econ-rank-metric',
+        'data-fk': 'econ-rank-metric',
+        'aria-label': 'Ranking category',
+        value: metric,
+        onchange: event => api.change({ economySort: event.target.value, economyReverse: false })
+      }, RANKING_CATEGORIES.map(cat => h('option', { value: cat.id, text: cat.label })))
+    ),
+    h('span', {
+      class: 'econ-rank-desc muted',
+      text: `${category.description} ${fmtQty(summary.rankedCount)} of ${fmtQty(summary.tagCount)} tags ranked.`
+    })
+  );
+}
+
+function rankingsSummaryCards(economy, store) {
+  const metric = resolveRankingMetric(store.economySort);
+  const summary = rankingSummary(economy, metric);
+  return h('div', {
+    class: 'econ-cards econ-rank-summary',
+    id: 'econ-rank-summary',
+    role: 'list',
+    'aria-label': 'World ranking summary'
+  },
+    kpiCard('Player rank', summary.playerRank ? `#${fmtQty(summary.playerRank)}` : '—',
+      `${fmtQty(summary.rankedCount)} of ${fmtQty(summary.tagCount)} tags ranked`),
+    kpiCard('Player value', summary.playerFormatted, summary.playerTag ? `Player ${summary.playerTag}` : '—'),
+    kpiCard('World leader', summary.leader ? summary.leader.tag : '—',
+      summary.leader ? summary.leader.formatted : 'No ranked tags'),
+    kpiCard('World median', summary.medianFormatted, summary.category.label)
+  );
+}
+
+function rankingsPreview(economy) {
+  const entries = rankingEntries(economy);
+  if (!entries.length) return null;
+  const ranked = entries
+    .filter(entry => entry.metrics.overall != null && Number.isFinite(entry.metrics.overall))
+    .sort((a, b) => a.ranks.overall - b.ranks.overall || String(a.tag).localeCompare(String(b.tag)));
+  if (!ranked.length) return null;
+  const top = ranked.slice(0, 5);
+  const max = Math.max(1, ...top.map(entry => Math.max(0, entry.metrics.overall)));
+  const summary = rankingSummary(economy, 'overall');
+  return h('section', { class: 'econ-section econ-rank-preview' },
+    h('h3', { class: 'eyebrow', text: 'World rankings · overall power' }),
+    h('div', { class: 'rank-preview-list', role: 'list', 'aria-label': 'Overall power leaders' },
+      top.map(entry => h('div', { class: 'rank-preview-row', role: 'listitem' },
+        h('span', { class: 'econ-rank-num', text: `#${fmtQty(entry.ranks.overall)}` }),
+        h('span', { class: 'rank-preview-tag', text: entry.tag }),
+        h('span', { class: 'econ-rank-bar', 'aria-hidden': 'true' },
+          h('span', { class: 'econ-rank-fill', style: { width: (Math.max(0, entry.metrics.overall) / max * 100).toFixed(1) + '%' } })
+        ),
+        h('span', { class: 'rank-preview-val', text: formatRankingValue('overall', entry.metrics.overall) })
+      ))
+    ),
+    h('p', {
+      class: 'econ-detail-line',
+      text: summary.playerRank
+        ? `Player ${summary.playerTag} ranks #${fmtQty(summary.playerRank)} of ${fmtQty(summary.rankedCount)} tags.`
+        : 'The player tag has no overall score yet.'
+    }),
+    h('a', { class: 'open-link', href: '#/economy/rankings', text: 'Compare every tag in Rankings →' })
   );
 }
 
@@ -572,6 +677,8 @@ function overviewDashboard(economy) {
       production ? `${fmtQty(production.factories.count)} factories · ${fmtQty(production.factories.totalWorkers)} workers` : 'No factory data')
   );
   const wrap = h('div', { class: 'econ-overview' }, cards);
+  const rankings = rankingsPreview(economy);
+  if (rankings) wrap.append(rankings);
   const budget = budgetSection(country);
   if (budget) wrap.append(budget);
   const classes = populationBars(pops);
@@ -589,6 +696,7 @@ function overviewDashboard(economy) {
 }
 
 function availableRows(economy, section) {
+  if (section === 'rankings') return rankingEntries(economy).length > 0;
   if (section === 'prices') return !!economy.market;
   if (section === 'production') return !!economy.production;
   if (section === 'pops') return !!economy.pops;
@@ -633,23 +741,27 @@ export function renderEconomyDashboard(store, api) {
   const tags = economyTags(economy, store.model?.player);
   const playerTag = economy.player || store.model?.player || '';
   const selectedTag = tags.includes(economy.selectedTag) ? economy.selectedTag : (tags[0] || '');
-  inner.append(h('div', { class: 'econ-tag-row' },
-    h('label', { class: 'field econ-tag-field' },
-      h('span', { class: 'field-label', text: 'Country tag' }),
-      h('select', {
-        id: 'econ-tag',
-        'data-fk': 'econ-tag',
-        'aria-label': 'Country tag',
-        value: selectedTag,
-        onchange: event => api.change({ economyTag: event.target.value })
-      }, tags.map(tag => h('option', {
-        value: tag,
-        text: tag === playerTag ? `${tag} · Player` : tag
-      })))
-    )
-  ));
+  if (section !== 'rankings') {
+    inner.append(h('div', { class: 'econ-tag-row' },
+      h('label', { class: 'field econ-tag-field' },
+        h('span', { class: 'field-label', text: 'Country tag' }),
+        h('select', {
+          id: 'econ-tag',
+          'data-fk': 'econ-tag',
+          'aria-label': 'Country tag',
+          value: selectedTag,
+          onchange: event => api.change({ economyTag: event.target.value })
+        }, tags.map(tag => h('option', {
+          value: tag,
+          text: tag === playerTag ? `${tag} · Player` : tag
+        })))
+      )
+    ));
+  } else {
+    inner.append(rankingControls(store, api, economy));
+  }
 
-  if (section === 'overview' || availableRows(economy, section)) {
+  if (section === 'overview' || section === 'rankings' || availableRows(economy, section)) {
     inner.append(observatorySlot(section));
   }
 
@@ -679,6 +791,8 @@ export function renderEconomyDashboard(store, api) {
     ));
   }
 
+  if (section === 'rankings') inner.append(rankingsSummaryCards(economy, store));
+
   inner.append(economyToolbar(store, api, section, economy));
 
   const rows = h('div', {
@@ -690,8 +804,11 @@ export function renderEconomyDashboard(store, api) {
   const selected = store.selected;
   const hovered = store.hover;
   const stopId = store.rows.some(row => row.i === selected) ? selected : store.rows[0]?.i;
+  const maxRankingValue = section === 'rankings'
+    ? Math.max(1, ...store.rows.map(row => Math.abs(Number(row.value) || 0)))
+    : 1;
   for (const row of store.rows) {
-    rows.append(econRowButton(row, section, stopId, selected, hovered, api));
+    rows.append(econRowButton(row, section, stopId, selected, hovered, api, { maxValue: maxRankingValue }));
   }
   attachRowEvents(rows, api);
   inner.append(rows);
@@ -886,6 +1003,7 @@ function popDossier(store, economy) {
 
 function overviewDossier(store, economy) {
   const { market, country, production, pops } = economy;
+  const ranking = rankingSummary(economy, 'overall');
   const meta = market
     ? `Market update ${market.lastUpdate || 'Unknown'} · ${fmtQty(market.historyPoints)} history points`
     : 'No market data recorded';
@@ -897,9 +1015,122 @@ function overviewDossier(store, economy) {
       fact('Population', pops ? fmtQty(pops.total) : '—'),
       fact('Literacy', pops ? fmtPct(pops.literacy) : '—'),
       fact('RGO income', production ? fmtMoney(production.rgo.totalIncome) : '—'),
-      fact('Factory output', production ? fmtMoney(production.factories.totalIncome) : '—')
+      fact('Factory output', production ? fmtMoney(production.factories.totalIncome) : '—'),
+      fact('Overall power', ranking.playerFormatted),
+      fact('World rank', ranking.playerRank ? `#${fmtQty(ranking.playerRank)} of ${fmtQty(ranking.rankedCount)}` : '—')
     ),
     moversSection(economy)
+  );
+}
+
+function rankingLeadersGrid(economy, activeMetric, playerTag) {
+  const entries = rankingEntries(economy);
+  return h('section', { class: 'econ-section rank-leaders' },
+    h('h3', { class: 'eyebrow', text: 'Leaders by category' }),
+    h('div', { class: 'rank-category-grid', role: 'list', 'aria-label': 'Category leaders' },
+      RANKING_CATEGORIES.map(category => {
+        const valid = entries
+          .filter(entry => entry.metrics[category.id] != null && Number.isFinite(entry.metrics[category.id]))
+          .sort((a, b) => a.ranks[category.id] - b.ranks[category.id] || String(a.tag).localeCompare(String(b.tag)));
+        const top = valid.slice(0, 3);
+        const playerEntry = entries.find(entry => entry.tag === playerTag);
+        const playerRank = playerEntry?.ranks[category.id];
+        return h('div', {
+          class: 'rank-category-card' + (category.id === activeMetric ? ' is-active' : ''),
+          role: 'listitem'
+        },
+          h('h4', { class: 'rank-category-title', text: category.label }),
+          top.length
+            ? h('div', { class: 'rank-category-rows' }, top.map(entry => h('div', { class: 'rank-category-row' },
+              h('span', { class: 'econ-rank-num', text: `#${fmtQty(entry.ranks[category.id])}` }),
+              h('span', { class: 'rank-category-tag', text: entry.tag }),
+              h('span', { class: 'rank-category-val', text: formatRankingValue(category.id, entry.metrics[category.id]) })
+            )))
+            : h('span', { class: 'muted', text: 'No data' }),
+          h('p', {
+            class: 'rank-category-player muted',
+            text: playerRank ? `Player ${playerTag}: #${fmtQty(playerRank)}` : `Player ${playerTag}: —`
+          })
+        );
+      })
+    )
+  );
+}
+
+function rankingComparisonList(economy, entry, activeMetric) {
+  const entries = rankingEntries(economy);
+  return h('section', { class: 'econ-section rank-compare' },
+    h('h3', { class: 'eyebrow', text: 'Comparison across categories' }),
+    h('div', { class: 'rank-compare-list', role: 'list', 'aria-label': 'Ranks across categories' },
+      RANKING_CATEGORIES.map(category => {
+        const rankedCount = entries.filter(candidate =>
+          candidate.metrics[category.id] != null && Number.isFinite(candidate.metrics[category.id])).length;
+        const rank = entry.ranks[category.id];
+        const pct = rank && rankedCount ? Math.max(0, Math.min(1, (rankedCount - rank + 1) / rankedCount)) : 0;
+        return h('div', {
+          class: 'rank-compare-row' + (category.id === activeMetric ? ' is-active' : ''),
+          role: 'listitem'
+        },
+          h('span', { class: 'rank-compare-label', text: category.label }),
+          h('span', { class: 'rank-compare-rank', text: rank ? `#${fmtQty(rank)}` : '—' }),
+          h('span', { class: 'econ-rank-bar', 'aria-hidden': 'true' },
+            h('span', { class: 'econ-rank-fill', style: { width: (pct * 100).toFixed(1) + '%' } })
+          ),
+          h('span', { class: 'rank-compare-val', text: formatRankingValue(category.id, entry.metrics[category.id]) })
+        );
+      })
+    )
+  );
+}
+
+function rankingsDossier(store, economy, api) {
+  const metric = resolveRankingMetric(store.economySort);
+  const category = rankingCategory(metric);
+  const entries = rankingEntries(economy);
+  if (!entries.length) return dossierMessage('World rankings', null, 'No country tags were recorded in this save.');
+  const summary = rankingSummary(economy, metric);
+  const selected = store.rows.find(row => row.i === store.selected) || null;
+  if (!selected) {
+    const playerTag = economy.player || store.model?.player || '';
+    return h('div', { class: 'economy-dossier-body' },
+      dossierHead('World rankings', `${fmtQty(summary.tagCount)} tags · ${fmtQty(summary.rankedCount)} ranked by ${category.label.toLowerCase()}`),
+      h('p', { class: 'muted economy-guidance', text: category.description }),
+      h('dl', { class: 'facts econ-facts' },
+        fact('Category', category.label),
+        fact('Player rank', summary.playerRank ? `#${fmtQty(summary.playerRank)} of ${fmtQty(summary.rankedCount)}` : '—'),
+        fact('Player value', summary.playerFormatted),
+        fact('World leader', summary.leader ? `${summary.leader.tag} · ${summary.leader.formatted}` : '—'),
+        fact('World median', summary.medianFormatted)
+      ),
+      rankingLeadersGrid(economy, metric, playerTag)
+    );
+  }
+  const tag = selected.tag;
+  const entry = entries.find(candidate => candidate.tag === tag);
+  if (!entry) return dossierMessage(tag, null, 'No ranking data was recorded for this tag.');
+  const categoryInfo = rankingCategory(selected.metric || metric);
+  const rankedCount = entries.filter(candidate =>
+    candidate.metrics[categoryInfo.id] != null && Number.isFinite(candidate.metrics[categoryInfo.id])).length;
+  return h('div', { class: 'economy-dossier-body' },
+    dossierHead(selected.isPlayer ? `${tag} · Player` : tag,
+      `World rank ${selected.rank ? '#' + fmtQty(selected.rank) : '—'} of ${fmtQty(rankedCount)} · ${categoryInfo.label}`),
+    h('p', { class: 'econ-price-line' },
+      h('b', { class: 'econ-price', text: selected.formatted || '—' }),
+      h('span', { class: 'muted', text: categoryInfo.description })
+    ),
+    h('div', { class: 'rank-dossier-actions' },
+      h('button', {
+        type: 'button',
+        class: 'btn-ghost',
+        'data-fk': 'focus-ranking-tag',
+        onclick: () => {
+          api.change({ economyTag: tag });
+          location.hash = '#/economy';
+        },
+        text: `Inspect ${tag} economy`
+      })
+    ),
+    rankingComparisonList(economy, entry, categoryInfo.id)
   );
 }
 
@@ -912,6 +1143,7 @@ export function renderEconomyDossier(store, api) {
     return inner;
   }
   if (section === 'overview') inner.append(overviewDossier(store, economy));
+  else if (section === 'rankings') inner.append(rankingsDossier(store, economy, api));
   else if (section === 'prices') {
     if (!economy.market) inner.append(dossierMessage('Market overview', null, 'No market data was recorded in this save.'));
     else inner.append(priceDossier(store, economy));

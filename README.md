@@ -26,11 +26,12 @@ Drop a `.v2` save onto the page to explore its wars, battles and armies, then sw
 
 ### 💰 Economy
 
-A **country-tag selector covers every tag** found in the save, with the player's country marked.
+A **country-tag selector covers every tag** found in the save, with the player's country marked. The **Rankings** tab compares every tag across 15 categories, from treasury and budget to population, literacy and industrial output.
 
 | Tab | What you can inspect | 3D Observatory scene |
 | --- | --- | --- |
-| **Overview** | Budget, treasury and headline figures | Overview diorama |
+| **Overview** | Budget, treasury, world ranking preview and headline figures | Overview diorama |
+| **Rankings** | All-tag rankings by category, world leader/median, and per-tag category comparison | Balance of Power |
 | **Prices** | World-market prices and price history | Market Tides |
 | **Production** | RGO and factory production | Industrial Skyline |
 | **Population** | Population classes and provinces | Social Stratigraphy |

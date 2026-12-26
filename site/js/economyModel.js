@@ -83,8 +83,49 @@ export function fmtSignedPct(value) {
   return '0.0%';
 }
 
+export const RANKING_CATEGORIES = [
+  { id: 'overall', label: 'Overall power', description: 'Composite index of Treasury, income, population, literacy and industry.' },
+  { id: 'treasury', label: 'Treasury', description: 'Gold and silver held by the national government.' },
+  { id: 'balance', label: 'Monthly balance', description: 'Monthly budget surplus or deficit.' },
+  { id: 'income', label: 'Monthly income', description: 'Total monthly government income.' },
+  { id: 'expenses', label: 'Monthly expenses', description: 'Total monthly government spending.' },
+  { id: 'taxBase', label: 'Tax base', description: 'Assessable tax base used to fund the state.' },
+  { id: 'population', label: 'Population', description: 'Total population across owned provinces.' },
+  { id: 'literacy', label: 'Literacy', description: 'Weighted literacy rate of the population.' },
+  { id: 'rgo', label: 'RGO income', description: 'Income from resource-gathering provinces.' },
+  { id: 'factoryOutput', label: 'Factory output', description: 'Income produced by state factories.' },
+  { id: 'output', label: 'Total production', description: 'Combined RGO, factory and artisan production.' },
+  { id: 'factories', label: 'Factories', description: 'Number of factory buildings across the country.' },
+  { id: 'workforce', label: 'Workforce', description: 'RGO and factory workers combined.' },
+  { id: 'provinces', label: 'Provinces', description: 'Owned provinces recorded in the country.' },
+  { id: 'states', label: 'States', description: 'States administered by the national government.' }
+];
+
+const RANKING_BY_ID = new Map(RANKING_CATEGORIES.map(category => [category.id, category]));
+const MONEY_RANKINGS = new Set(['treasury', 'balance', 'income', 'expenses', 'taxBase', 'rgo', 'factoryOutput', 'output']);
+
+export function rankingCategory(id) {
+  return RANKING_BY_ID.get(text(id)) || RANKING_CATEGORIES[0];
+}
+
+export function resolveRankingMetric(value) {
+  const id = text(value);
+  return RANKING_BY_ID.has(id) ? id : RANKING_CATEGORIES[0].id;
+}
+
+export function formatRankingValue(metric, value) {
+  if (value == null) return '—';
+  const n = Number(value);
+  if (!Number.isFinite(n)) return '—';
+  if (metric === 'overall') return n.toFixed(1);
+  if (metric === 'literacy') return fmtPct(n);
+  if (MONEY_RANKINGS.has(metric)) return fmtMoney(n);
+  return fmtQty(n);
+}
+
 export const ECONOMY_SECTIONS = [
   { id: 'overview', label: 'Overview', hash: '#/economy' },
+  { id: 'rankings', label: 'Rankings', hash: '#/economy/rankings' },
   { id: 'prices', label: 'Prices', hash: '#/economy/prices' },
   { id: 'production', label: 'Production', hash: '#/economy/production' },
   { id: 'pops', label: 'Population', hash: '#/economy/pops' }
@@ -95,6 +136,7 @@ export function economySection(id) {
 }
 
 export function defaultEconomySort(section) {
+  if (section === 'rankings') return 'overall';
   if (section === 'prices') return 'price';
   if (section === 'production') return 'income';
   if (section === 'pops') return 'population';
@@ -102,6 +144,9 @@ export function defaultEconomySort(section) {
 }
 
 export function economySortOptions(section) {
+  if (section === 'rankings') {
+    return RANKING_CATEGORIES.map(category => ({ value: category.id, label: category.label }));
+  }
   if (section === 'prices') {
     return [
       { value: 'price', label: 'Price' },
@@ -564,9 +609,154 @@ export function economyForStore(store) {
     selectedTag: tag,
     isPlayer: !tag || tag === player,
     tag,
+    rankingMetric: resolveRankingMetric(store?.economySort),
     country: pick('country'),
     production: pick('production'),
     pops: pick('pops')
+  };
+}
+
+const rankingCache = new WeakMap();
+
+function metricNumber(value) {
+  if (value == null) return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+const OVERALL_PARTS = ['treasury', 'income', 'population', 'literacy', 'rgo', 'factoryOutput', 'workforce', 'factories', 'provinces'];
+
+export function rankingEntries(economy) {
+  const countries = economy?.countries && typeof economy.countries === 'object' ? economy.countries : null;
+  const rawKeys = countries ? Object.keys(countries) : [];
+  const cacheKey = rawKeys.length && countries ? countries : economy;
+  if (cacheKey && rankingCache.has(cacheKey)) return rankingCache.get(cacheKey);
+
+  let pairs;
+  if (rawKeys.length) {
+    pairs = rawKeys
+      .slice()
+      .sort((a, b) => order.compare(a, b))
+      .map(tag => [tag, countries[tag]]);
+  } else {
+    const player = text(economy?.player) || text(economy?.country?.tag) || '—';
+    pairs = player !== '—' || economy?.country || economy?.production || economy?.pops
+      ? [[player, { tag: player, country: economy?.country ?? null, production: economy?.production ?? null, pops: economy?.pops ?? null }]]
+      : [];
+  }
+
+  const entries = pairs.map(([key, rawValue], index) => {
+    const source = rawValue && typeof rawValue === 'object' ? rawValue : {};
+    const country = source.country && typeof source.country === 'object' ? source.country : null;
+    const production = source.production && typeof source.production === 'object' ? source.production : null;
+    const pops = source.pops && typeof source.pops === 'object' ? source.pops : null;
+    const rgo = production?.rgo;
+    const factories = production?.factories;
+    const artisans = production?.artisans;
+    const tag = text(source.tag) || text(key);
+    const metrics = {
+      treasury: country ? metricNumber(country.money) : null,
+      balance: country ? metricNumber(country.balance) : null,
+      income: country ? metricNumber(country.incomeTotal) : null,
+      expenses: country ? metricNumber(country.expenseTotal) : null,
+      taxBase: country ? metricNumber(country.taxBase) : null,
+      population: pops ? metricNumber(pops.total) : null,
+      literacy: pops ? metricNumber(pops.literacy) : null,
+      rgo: production ? metricNumber(rgo?.totalIncome) : null,
+      factoryOutput: production ? metricNumber(factories?.totalIncome) : null,
+      output: production
+        ? (metricNumber(rgo?.totalIncome) ?? 0) + (metricNumber(factories?.totalIncome) ?? 0) + (metricNumber(artisans?.productionIncome) ?? 0)
+        : null,
+      factories: production ? metricNumber(factories?.count) : null,
+      workforce: production
+        ? (metricNumber(rgo?.totalWorkers) ?? 0) + (metricNumber(factories?.totalWorkers) ?? 0)
+        : null,
+      provinces: pops && Array.isArray(pops.provinces) ? pops.provinces.length : null,
+      states: country ? metricNumber(country.stateCount) : null,
+      overall: null
+    };
+    return { tag, i: index, metrics, ranks: {} };
+  });
+
+  const overallMax = {};
+  for (const id of OVERALL_PARTS) {
+    overallMax[id] = entries.reduce((max, entry) => {
+      const value = entry.metrics[id];
+      return value != null && Number.isFinite(value) ? Math.max(max, Math.max(0, value)) : max;
+    }, 0);
+  }
+  for (const entry of entries) {
+    let sum = 0;
+    let count = 0;
+    for (const id of OVERALL_PARTS) {
+      const value = entry.metrics[id];
+      if (value == null || !Number.isFinite(value)) continue;
+      const max = overallMax[id];
+      let norm = 0;
+      if (id === 'literacy') norm = Math.max(0, Math.min(1, value));
+      else if (max > 0) norm = Math.log10(1 + Math.max(0, value)) / Math.log10(1 + max);
+      sum += Math.max(0, Math.min(1, norm));
+      count++;
+    }
+    entry.metrics.overall = count ? Math.round((sum / count) * 1000) / 10 : null;
+  }
+
+  for (const category of RANKING_CATEGORIES) {
+    const id = category.id;
+    const ranked = entries
+      .filter(entry => entry.metrics[id] != null && Number.isFinite(entry.metrics[id]))
+      .sort((a, b) => b.metrics[id] - a.metrics[id] || order.compare(a.tag, b.tag));
+    let lastValue = null;
+    let lastRank = 0;
+    ranked.forEach((entry, index) => {
+      const value = entry.metrics[id];
+      const rank = lastValue !== null && value === lastValue ? lastRank : index + 1;
+      entry.ranks[id] = rank;
+      lastValue = value;
+      lastRank = rank;
+    });
+    for (const entry of entries) {
+      if (!(id in entry.ranks)) entry.ranks[id] = null;
+    }
+  }
+
+  if (cacheKey) rankingCache.set(cacheKey, entries);
+  return entries;
+}
+
+export function rankingSummary(economy, metricId) {
+  const metric = resolveRankingMetric(metricId);
+  const category = rankingCategory(metric);
+  const entries = rankingEntries(economy);
+  const player = text(economy?.player);
+  const ranked = entries
+    .filter(entry => entry.metrics[metric] != null && Number.isFinite(entry.metrics[metric]))
+    .sort((a, b) => a.ranks[metric] - b.ranks[metric] || order.compare(a.tag, b.tag));
+  const leader = ranked[0] || null;
+  const playerEntry = entries.find(entry => entry.tag === player) || null;
+  const playerRank = playerEntry && Number.isFinite(playerEntry.ranks[metric]) ? playerEntry.ranks[metric] : null;
+  const values = ranked.map(entry => entry.metrics[metric]).sort((a, b) => a - b);
+  let median = null;
+  if (values.length) {
+    const mid = Math.floor(values.length / 2);
+    median = values.length % 2 ? values[mid] : (values[mid - 1] + values[mid]) / 2;
+  }
+  return {
+    metric,
+    category,
+    tagCount: entries.length,
+    rankedCount: ranked.length,
+    playerTag: player,
+    playerRank,
+    playerValue: playerEntry ? playerEntry.metrics[metric] : null,
+    playerFormatted: formatRankingValue(metric, playerEntry ? playerEntry.metrics[metric] : null),
+    leader: leader ? {
+      tag: leader.tag,
+      value: leader.metrics[metric],
+      formatted: formatRankingValue(metric, leader.metrics[metric])
+    } : null,
+    median,
+    medianFormatted: formatRankingValue(metric, median)
   };
 }
 
@@ -611,10 +801,43 @@ function popRows(economy) {
 
 function searchText(row) {
   const parts = [
-    row.name, row.label, row.good, row.type, row.building,
+    row.name, row.label, row.good, row.type, row.building, row.tag, row.isPlayer ? 'player' : '',
     ...(Array.isArray(row.provinces) ? row.provinces : [])
   ];
   return parts.filter(value => typeof value === 'string' && value).join(' ').toLowerCase();
+}
+
+function rankingRowsFor(store, economy) {
+  const metric = resolveRankingMetric(store.economySort);
+  const player = text(economy.player) || text(store.model?.player);
+  let rows = rankingEntries(economy).map(entry => ({
+    ...entry,
+    kind: 'country',
+    name: entry.tag,
+    isPlayer: entry.tag === player,
+    metric,
+    rank: entry.ranks[metric],
+    value: entry.metrics[metric],
+    formatted: formatRankingValue(metric, entry.metrics[metric])
+  }));
+  const needle = text(store.economyQuery).toLowerCase();
+  if (needle) {
+    rows = rows.filter(row => `${row.tag} ${row.isPlayer ? 'player' : ''}`.toLowerCase().includes(needle));
+  }
+  const reverse = !!store.economyReverse;
+  rows.sort((a, b) => {
+    const av = a.value;
+    const bv = b.value;
+    const aMissing = av == null || !Number.isFinite(av);
+    const bMissing = bv == null || !Number.isFinite(bv);
+    if (aMissing && bMissing) return a.i - b.i;
+    if (aMissing) return 1;
+    if (bMissing) return -1;
+    let diff = bv - av;
+    if (!diff) diff = order.compare(a.tag, b.tag);
+    return reverse ? -diff : diff;
+  });
+  return rows;
 }
 
 export function economyRowsFor(store) {
@@ -624,6 +847,7 @@ export function economyRowsFor(store) {
   if (!economy || !economy.available) return [];
   const section = route.section || 'overview';
   if (section === 'overview') return [];
+  if (section === 'rankings') return rankingRowsFor(store, economy);
 
   let rows;
   if (section === 'prices') rows = priceRows(economy);

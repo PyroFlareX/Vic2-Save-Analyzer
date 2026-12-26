@@ -454,11 +454,106 @@ async function main() {
     assert.match(await page.innerText('#econ-pops-summary'), /1,700/, 'player pops total restored');
     assert.doesNotMatch(await page.innerText('#economy-dashboard'), /Foreign/, 'foreign province no longer shown');
 
+    // Rankings section: all-tag comparison menu, rows, 3D scene, dossier and inspect action.
+    await page.click('#econ-tab-rankings');
+    await page.waitForFunction(() =>
+      window.__vic2.store.route.view === 'economy' &&
+      window.__vic2.store.route.section === 'rankings' &&
+      document.body.dataset.economySection === 'rankings' &&
+      location.hash === '#/economy/rankings');
+    assert.equal(await page.evaluate(() => document.querySelectorAll('#econ-tag').length), 0, 'rankings hides per-country selector');
+    await page.waitForSelector('#econ-rank-metric');
+    assert.equal(await page.inputValue('#econ-rank-metric'), 'overall', 'rankings default category');
+    const rankOptions = await page.evaluate(() =>
+      [...document.querySelectorAll('#econ-rank-metric option')].map(option => option.value));
+    for (const id of ['overall', 'treasury', 'balance', 'population', 'literacy', 'factoryOutput', 'provinces']) {
+      assert.ok(rankOptions.includes(id), `ranking category ${id} present`);
+    }
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll('#econ-rows .econ-row')].filter(el => !el.hidden && el.getClientRects().length).length === 2);
+    await page.waitForFunction(() => document.querySelector('.econ-observatory')?.dataset.section === 'rankings');
+    assert.match(await page.innerText('.econ-obs-title'), /Balance of Power/);
+    await page.waitForFunction(() => [...document.querySelectorAll('.econ-3d-label:not([hidden])')]
+      .some(el => /JAP/.test(el.textContent)));
+    const rankingRows = await page.evaluate(() =>
+      [...document.querySelectorAll('#econ-rows .econ-row')].map(el => el.textContent.trim()));
+    assert.match(rankingRows[0], /JAP/);
+    assert.match(rankingRows[0], /#1/);
+    assert.match(rankingRows[0], /Player/i);
+    assert.match(rankingRows[1], /ENG/);
+    assert.match(await page.innerText('#econ-rank-summary'), /#1/);
+    const rankingDossier = await page.innerText('#dossier');
+    assert.match(rankingDossier, /World rankings/i);
+    assert.match(rankingDossier, /Leaders by category/i);
+    assert.match(rankingDossier, /Literacy/i);
+
+    // Switch ranking category: literacy flips the leader to ENG (90% vs 36%).
+    await page.selectOption('#econ-rank-metric', 'literacy');
+    await page.waitForFunction(() =>
+      window.__vic2.store.economySort === 'literacy' &&
+      /ENG/.test(document.querySelector('#econ-rows .econ-row')?.textContent || ''));
+    const literacyRows = await page.evaluate(() =>
+      [...document.querySelectorAll('#econ-rows .econ-row')].map(el => el.textContent.trim()));
+    assert.match(literacyRows[0], /ENG/);
+    assert.match(literacyRows[0], /90%/);
+    assert.match(literacyRows[1], /JAP/);
+    assert.match(literacyRows[1], /36%/);
+    assert.match(await page.innerText('#econ-rank-summary'), /#2/);
+    await page.waitForFunction(() => [...document.querySelectorAll('.econ-obs-chip')]
+      .some(el => /Literacy/.test(el.textContent)));
+
+    // Reverse sorting flips the ordering without changing world ranks.
+    await page.click('#econ-reverse');
+    await page.waitForFunction(() =>
+      window.__vic2.store.economyReverse === true &&
+      /JAP/.test(document.querySelector('#econ-rows .econ-row')?.textContent || ''));
+    await page.click('#econ-reverse');
+    await page.waitForFunction(() =>
+      window.__vic2.store.economyReverse === false &&
+      /ENG/.test(document.querySelector('#econ-rows .econ-row')?.textContent || ''));
+
+    // Selected tag dossier compares every ranking category.
+    await page.click('#econ-rows .econ-row:first-child');
+    await page.waitForFunction(() => {
+      const title = document.querySelector('#dossier-title');
+      return title && /ENG/.test(title.textContent);
+    });
+    const engRankingDossier = await page.innerText('#dossier');
+    assert.match(engRankingDossier, /World rank #1/i);
+    assert.match(engRankingDossier, /Comparison across categories/i);
+    assert.match(engRankingDossier, /Literacy/i);
+    assert.match(engRankingDossier, /Inspect ENG economy/i);
+
+    // Search filters tags and clears selection when the selected tag is hidden.
+    await page.fill('#econ-search', 'jap');
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll('#econ-rows .econ-row')].filter(el => !el.hidden && el.getClientRects().length).length === 1);
+    assert.match(await page.innerText('#econ-rows'), /JAP/);
+    assert.match(await page.innerText('#dossier-title'), /World rankings/);
+    await page.fill('#econ-search', '');
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll('#econ-rows .econ-row')].filter(el => !el.hidden && el.getClientRects().length).length === 2);
+
+    // Inspect button switches the per-country economy view to that tag.
+    await page.click('#econ-rows .econ-row:first-child');
+    await page.waitForSelector('[data-fk="focus-ranking-tag"]');
+    await page.click('[data-fk="focus-ranking-tag"]');
+    await page.waitForFunction(() =>
+      window.__vic2.store.route.section === 'overview' &&
+      window.__vic2.store.economyTag === 'ENG' &&
+      location.hash === '#/economy');
+    assert.equal(await page.inputValue('#econ-tag'), 'ENG');
+    await page.selectOption('#econ-tag', 'JAP');
+    await page.waitForFunction(() => window.__vic2.store.economyTag === 'JAP');
+    const rankingsBodyText = await page.innerText('body');
+    assert.doesNotMatch(rankingsBodyText, /\bNaN\b/);
+    assert.doesNotMatch(rankingsBodyText, /\bundefined\b/);
+
     // Economy mobile width: no horizontal page scroll on each section.
     await page.setViewportSize({ width: 390, height: 844 });
     await page.click('#list-tab');
     await page.waitForFunction(() => document.body.dataset.tab === 'list');
-    for (const [section, tab] of [['prices', '#econ-tab-prices'], ['production', '#econ-tab-production'], ['pops', '#econ-tab-pops']]) {
+    for (const [section, tab] of [['rankings', '#econ-tab-rankings'], ['prices', '#econ-tab-prices'], ['production', '#econ-tab-production'], ['pops', '#econ-tab-pops']]) {
       await page.click(tab);
       await page.waitForFunction(expected => document.body.dataset.economySection === expected, section);
       await settle(page);
@@ -582,6 +677,16 @@ async function main() {
       assert.equal(await fallbackPage.locator('.econ-observatory canvas').count(), 0, '3D observatory not created without WebGL2');
       assert.match(await fallbackPage.innerText('.econ-observatory-placeholder'), /WebGL2/);
       assert.equal(fallbackRequests.some(url => url.endsWith('/three.bundle.min.js')), false, 'Three bundle not requested for economy fixture');
+      await fallbackPage.click('#econ-tab-rankings');
+      await fallbackPage.waitForFunction(() =>
+        window.__vic2.store.route.section === 'rankings' &&
+        document.body.dataset.economySection === 'rankings');
+      await fallbackPage.waitForFunction(() =>
+        document.querySelectorAll('#econ-rows .econ-row').length === 2);
+      assert.match(await fallbackPage.innerText('#econ-rows'), /JAP/);
+      assert.match(await fallbackPage.innerText('#econ-rows'), /ENG/);
+      assert.equal(await fallbackPage.locator('.econ-observatory canvas').count(), 0, 'rankings has no 3D canvas without WebGL2');
+      assert.equal(fallbackRequests.some(url => url.endsWith('/three.bundle.min.js')), false, 'Three bundle not requested for rankings fallback');
       assert.deepEqual(fallbackErrors, [], `fallback page errors: ${fallbackErrors.join(' | ')}`);
     } finally {
       await fallbackBrowser.close();
