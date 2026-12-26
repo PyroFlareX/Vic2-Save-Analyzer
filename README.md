@@ -35,8 +35,11 @@ Static site in `site/`, no deploy build step required:
 - `site/vendor/`, `site/fonts/` — bundled Three.js r188 with OrbitControls
   (MIT) and local Libre Caslon Display / Alegreya Sans fonts (OFL), with
   licenses
-- `site/sample.v2` — sample war-only save
+- `site/example.v2.gz` — built-in example: largest save (Switzerland, 1907;
+  43 MB raw, 6.5 MB gzipped), fetched by **Load example save** and decompressed
+  in-browser with `DecompressionStream` before parsing
 - `site/economy-sample.v2` — compact economy fixture used by the tests
+- `tests/fixtures/sample.v2` — compact war-only fixture used by the tests
 
 ### Run locally
 
@@ -47,7 +50,9 @@ npm run serve       # python3 -m http.server 8765 -d site
 
 The whole `site/` directory must be served over HTTP(S), including its ES
 modules, `parser.wasm` and fonts. No CDN is used. Drop an extracted `.v2` file
-anywhere, or load the sample. The cabinet reads UTF-8 and Windows-1252 saves.
+anywhere, or load the example save (a compressed 43 MB Switzerland 1907 save
+with full war and economy data, decompressed in your browser). The cabinet
+reads UTF-8 and Windows-1252 saves.
 Select a piece twice to open it, or open a ledger row directly. Use the Wars /
 Economy switch to open the Economy dashboard, then Overview, Prices, Production
 and Population; select a row to see details. The economy dashboard includes a

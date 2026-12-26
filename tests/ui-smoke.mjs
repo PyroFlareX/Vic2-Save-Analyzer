@@ -7,6 +7,7 @@ import { chromium } from 'playwright';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const siteDir = path.join(root, 'site');
+const warSample = path.join(root, 'tests', 'fixtures', 'sample.v2');
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -16,6 +17,7 @@ const MIME = {
   '.wasm': 'application/wasm',
   '.woff2': 'font/woff2',
   '.v2': 'text/plain; charset=utf-8',
+  '.gz': 'application/gzip',
   '.txt': 'text/plain; charset=utf-8',
   '.png': 'image/png',
   '.svg': 'image/svg+xml',
@@ -79,8 +81,10 @@ async function main() {
     assert.equal(await page.evaluate(() => window.Vic2Parser.isReady()), true, 'WASM parser initialized');
     assert.equal(await page.evaluate(() => document.body.dataset.mode), '3d', '3D stage is active');
 
-    await page.click('#sample');
-    await page.waitForSelector('body[data-view="wars"]');
+    await page.setInputFiles('#file-input', warSample);
+    await page.waitForFunction(() =>
+      window.__vic2.store.fileName === 'sample.v2' &&
+      document.body.dataset.view === 'wars');
     await settle(page);
 
     const totals = await page.evaluate(() => window.__vic2.model.totals);
@@ -163,6 +167,55 @@ async function main() {
     await page.click('#wars-nav');
     await page.waitForSelector('body[data-view="wars"]');
     await settle(page);
+
+    // Built-in example: largest save, fetched gzipped and decompressed in-browser.
+    await page.click('#open-save');
+    await page.waitForSelector('body[data-view="load"]');
+    await page.click('#sample');
+    await page.waitForFunction(() =>
+      window.__vic2.store.fileName === 'mp_Switzerland1907_11_15.v2' &&
+      document.body.dataset.view === 'wars', null, { timeout: 30000 });
+    await settle(page);
+    const example = await page.evaluate(() => {
+      const model = window.__vic2.model;
+      const economy = model.economy;
+      return {
+        date: model.date,
+        player: model.player,
+        wars: model.totals.wars,
+        active: model.totals.active,
+        previous: model.totals.previous,
+        battles: model.totals.battles,
+        available: economy.available,
+        lastUpdate: economy.market?.lastUpdate,
+        prices: economy.market?.prices?.length,
+        history: economy.market?.historyPoints,
+        money: economy.country?.money,
+        pops: economy.pops?.total,
+        classes: economy.pops?.types?.length,
+      };
+    });
+    assert.equal(example.date, '1907.11.15');
+    assert.equal(example.player, 'SWI');
+    assert.equal(example.wars, 212);
+    assert.equal(example.active, 2);
+    assert.equal(example.previous, 210);
+    assert.equal(example.battles, 1521);
+    assert.equal(example.available, true);
+    assert.equal(example.lastUpdate, '1907.11.2');
+    assert.equal(example.prices, 47);
+    assert.equal(example.history, 36);
+    assert.ok(Math.abs(example.money - 7776800.74084) < 0.01, `example treasury: ${example.money}`);
+    assert.equal(example.pops, 2290346);
+    assert.equal(example.classes, 11);
+    assert.match(await page.innerText('#save-info'), /SWI/);
+    assert.match(await page.innerText('#summary'), /mp_Switzerland1907_11_15\.v2 · 212 wars · 1521 battles/);
+    await page.click('#economy-nav');
+    await page.waitForSelector('.econ-observatory canvas', { state: 'visible' });
+    await page.waitForFunction(() => [...document.querySelectorAll('.econ-3d-label:not([hidden])')]
+      .some(el => /Treasury/.test(el.textContent)));
+    assert.match(await page.innerText('#economy-dashboard'), /7,776,801/);
+    assert.match(await page.innerText('.econ-obs-title'), /Economic Observatory/);
 
     // Full economy fixture: overview, section tabs, rows, filtering, sorting and dossiers.
     const economySample = path.join(siteDir, 'economy-sample.v2');
@@ -435,6 +488,7 @@ async function main() {
 
     // Every browser request must be same-origin (and the WASM parser must be loaded).
     assert.ok(requests.some(url => url.endsWith('/parser.wasm')), 'WASM parser fetched');
+    assert.ok(requests.some(url => url.endsWith('/example.v2.gz')), 'compressed example fetched');
     const external = requests.filter(url => !url.startsWith(base) && !url.startsWith('data:'));
     assert.deepEqual(external, [], `external requests: ${external.join(', ')}`);
     assert.deepEqual(errors, [], `page errors: ${errors.join(' | ')}`);
@@ -455,7 +509,7 @@ async function main() {
       await fallbackPage.goto(`${base}/?debug`, { waitUntil: 'load' });
       await fallbackPage.waitForFunction(() => window.__vic2 && !document.querySelector('#choose').disabled);
       assert.equal(await fallbackPage.evaluate(() => document.body.dataset.mode), '2d');
-      await fallbackPage.click('#sample');
+      await fallbackPage.setInputFiles('#file-input', warSample);
       await fallbackPage.waitForSelector('body[data-view="wars"]');
       assert.match(await fallbackPage.innerText('#ledger'), /Dutch Restoration/);
       assert.equal(fallbackRequests.some(url => url.endsWith('/three.bundle.min.js')), false, 'Three bundle not requested in 2D fallback');

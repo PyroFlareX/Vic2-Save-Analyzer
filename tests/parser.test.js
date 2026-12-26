@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const zlib = require('node:zlib');
 
 const root = path.resolve(__dirname, '..');
 require(path.join(root, 'site', 'parser.js'));
@@ -30,7 +31,7 @@ async function main() {
     return sum + n;
   }, 0);
 
-  const sampleBytes = fs.readFileSync(path.join(root, 'site', 'sample.v2'));
+  const sampleBytes = fs.readFileSync(path.join(root, 'tests', 'fixtures', 'sample.v2'));
   const sample = P.parseSaveBytes(sampleBytes);
 
   assert.equal(sample.wars.length, 3, 'sample has 3 wars');
@@ -81,7 +82,7 @@ async function main() {
   assert.ok(coast.attacker.units.some(([name]) => name === 'frigate'), 'naval units parsed');
 
   // Text input path should agree with the byte path.
-  const viaText = P.parseSave(fs.readFileSync(path.join(root, 'site', 'sample.v2'), 'utf8'));
+  const viaText = P.parseSave(fs.readFileSync(path.join(root, 'tests', 'fixtures', 'sample.v2'), 'utf8'));
   assert.deepEqual(viaText.wars.map(w => w.name), sample.wars.map(w => w.name), 'text and bytes paths agree');
 
   // Windows-1252 decoding: 0xEF is ï.
@@ -97,6 +98,26 @@ async function main() {
   assert.equal(accentedWar.name, 'Semeï', 'windows-1252 name decoded');
   assert.equal(accentedWar.firstDate, '', 'war without dated history has empty firstDate');
   assert.equal(accentedSave.economy.available, false, 'appended war keeps economy unavailable');
+
+  // Compressed built-in example: full late-game Switzerland save with economy.
+  const exampleRaw = zlib.gunzipSync(fs.readFileSync(path.join(root, 'site', 'example.v2.gz')));
+  assert.equal(exampleRaw.length, 43683605, 'example decompresses to the full save');
+  const example = P.parseSaveBytes(exampleRaw);
+  assert.equal(example.date, '1907.11.15', 'example date preserved');
+  assert.equal(example.player, 'SWI', 'example player preserved');
+  assert.equal(example.wars.length, 212, 'example war count');
+  assert.equal(example.wars.filter(w => w.kind === 'active').length, 2, 'example active wars');
+  assert.equal(example.wars.filter(w => w.kind === 'previous').length, 210, 'example previous wars');
+  assert.equal(example.wars.reduce((n, w) => n + w.battles.length, 0), 1521, 'example battle count');
+  const exampleEcon = example.economy;
+  assert.equal(exampleEcon.available, true, 'example has economy data');
+  assert.equal(exampleEcon.market.lastUpdate, '1907.11.2', 'example market last update');
+  assert.equal(exampleEcon.market.prices.length, 47, 'example price count');
+  assert.equal(exampleEcon.market.historyPoints, 36, 'example history points');
+  near(exampleEcon.country.money, 7776800.74084, 'example treasury', 0.01);
+  assert.equal(exampleEcon.pops.total, 2290346, 'example population');
+  assert.equal(exampleEcon.pops.types.length, 11, 'example pop classes');
+  assert.equal(exampleEcon.production.factories.count, 36, 'example factory count');
 
   // Economy fixture: market, player country budget/trade/focus/state, pops and production.
   const economyBytes = fs.readFileSync(path.join(root, 'site', 'economy-sample.v2'));

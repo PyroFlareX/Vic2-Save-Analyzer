@@ -319,17 +319,34 @@ function status(text, kind = '') {
   $('#message').textContent = text;
   for (const element of controls) element.disabled = !ready || loading;
 }
+const EXAMPLE_FILE = 'mp_Switzerland1907_11_15.v2';
+const EXAMPLE_URL = './example.v2.gz';
+async function gunzipBytes(bytes) {
+  if (typeof DecompressionStream === 'undefined') {
+    throw new Error('This browser cannot decompress the example save. Open a local .v2 file instead.');
+  }
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return new Response(stream).arrayBuffer();
+}
 async function load(file) {
   if (!ready || loading) return;
   loading = true;
   destroyEconomy3d();
   if (store.route.view !== 'load') location.hash = '#/load';
-  const fileName = file?.name ?? 'sample.v2';
-  status(file ? `Reading ${(file.size / 1e6).toFixed(1)} MB…` : 'Reading sample…', 'reading');
+  const fileName = file?.name ?? EXAMPLE_FILE;
+  status(file ? `Reading ${(file.size / 1e6).toFixed(1)} MB…` : 'Fetching example save…', 'reading');
   try {
-    const source = file ?? await fetch('./sample.v2');
-    if (!file && !source.ok) throw new Error(`Could not load sample (HTTP ${source.status}).`);
-    const bytes = await source.arrayBuffer();
+    const source = file ?? await fetch(EXAMPLE_URL);
+    if (!file && !source.ok) throw new Error(`Could not load example save (HTTP ${source.status}).`);
+    let bytes = await source.arrayBuffer();
+    if (!file) {
+      const head = new Uint8Array(bytes, 0, Math.min(2, bytes.byteLength));
+      if (head.length === 2 && head[0] === 0x1f && head[1] === 0x8b) {
+        status('Decompressing example save…', 'reading');
+        await frame();
+        bytes = await gunzipBytes(bytes);
+      }
+    }
     await frame();
     if (/\.(7z|zip|gz|rar)$/i.test(fileName) || new Uint8Array(bytes, 0, Math.min(4096, bytes.byteLength)).includes(0)) {
       throw new Error('This file is compressed or binary. Extract compressed saves first and choose a plain-text .v2 file.');
