@@ -1,6 +1,5 @@
-# C++ build output
-[Bb]uild
-imgui.ini
+# Cloudflare Wrangler local state
+.wrangler/
 
 # Rust WASM parser build output
 tools/vic2-parser/target/

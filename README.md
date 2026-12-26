@@ -1,109 +1,199 @@
-# Vic2-Save-Analyzer
+<div align="center">
 
-A Victoria 2 save analyzer. Originally a C++/Vulkan/ImGui desktop app; now a
-static browser app that parses `.v2` saves locally inside a WebAssembly parser
-and shows wars, battles, casualties, and armies in an interactive 3D "War
-Cabinet", plus a 3D "Economic Observatory" for world prices, budget,
-production and population classes.
+# ❦ Vic2 Save Analyzer
 
-Production URL: **https://vic2save.thelongcentury.com**
+**Open your Victoria 2 campaign in a 3D War Cabinet and Economic Observatory, right in your browser.**
 
-## Web app (Cloudflare static site)
+### [▶ Launch the analyzer](https://vic2save.thelongcentury.com)
 
-Static site in `site/`, no deploy build step required:
+Parsed locally · Nothing uploaded · No installation
 
-- `site/index.html` — page shell
-- `site/parser.js` — JS wrapper around the WASM parser (`init`, `parseSave`,
-  `parseSaveBytes`, `formatDate`)
-- `site/parser.wasm` — Rust parser compiled to WebAssembly; tries strict UTF-8
-  and falls back to Windows-1252, extracts `active_war` / `previous_war`,
-  battles, units, dates and player tag, plus the player economy: world-market
-  prices and price history, treasury/budget/trade/stockpile, RGO and factory
-  production, and player-owned provinces and pop classes
-- `site/js/main.js`, `model.js` — local loading, navigation and loss/strength
-  calculations
-- `site/js/economyModel.js`, `site/js/views/economy.js` — economy view-model and
-  Overview / Prices / Production / Population dashboard with dossiers and SVG
-  price charts
-- `site/js/economy3d.js` — interactive Three.js economic observatory scenes:
-  Overview diorama, Market Tides price ribbons, Industrial Skyline towers and
-  Social Stratigraphy class pillars (orbit/zoom, click to select or navigate)
-- `site/js/views/`, `site/js/dom.js` — searchable ledger, campaign dossiers and
-  unit comparisons
-- `site/js/stage/` — interactive 3D table, campaigns and army formations
-- `site/styles.css`, `site/panels.css` — responsive shell and panels
-- `site/vendor/`, `site/fonts/` — bundled Three.js r188 with OrbitControls
-  (MIT) and local Libre Caslon Display / Alegreya Sans fonts (OFL), with
-  licenses
-- `site/example.v2.gz` — built-in example: largest save (Switzerland, 1907;
-  43 MB raw, 6.5 MB gzipped), fetched by **Load example save** and decompressed
-  in-browser with `DecompressionStream` before parsing
-- `site/economy-sample.v2` — compact economy fixture used by the tests
-- `tests/fixtures/sample.v2` — compact war-only fixture used by the tests
+[Highlights](#-highlights) · [Quick start](#-quick-start) · [How it works](#-how-it-works) · [Development](#-development) · [Limitations](#-limitations) · [Legacy desktop app](#-legacy-c-desktop-app)
 
-### Run locally
+</div>
+
+---
+
+Drop a `.v2` save onto the page to explore its wars, battles and armies, then switch to the economy and compare any country in the world. A Rust parser compiled to WebAssembly does the reading on your own machine, so your save never leaves it.
+
+## ✨ Highlights
+
+### ⚔️ War Cabinet
+
+- **Wars, campaigns and battles** in an interactive 3D table with army formations
+- **Casualties and strength** for each side, with unit comparisons
+- **Searchable ledger and dossiers**, plus a 2D Ledger mode
+
+### 💰 Economy
+
+A **country-tag selector covers every tag** found in the save, with the player's country marked.
+
+| Tab | What you can inspect | 3D Observatory scene |
+| --- | --- | --- |
+| **Overview** | Budget, treasury and headline figures | Overview diorama |
+| **Prices** | World-market prices and price history | Market Tides |
+| **Production** | RGO and factory production | Industrial Skyline |
+| **Population** | Population classes and provinces | Social Stratigraphy |
+
+The observatory is interactive: orbit, zoom, and click to select or navigate. It stays 3D in 2D Ledger mode when WebGL2 is available; without WebGL2, charts are shown instead.
+
+## 🚀 Quick start
+
+### Use it online
+
+1. Open **[vic2save.thelongcentury.com](https://vic2save.thelongcentury.com)**.
+2. Drop an extracted `.v2` save on the page, choose one with **Choose save**, or press **Load example save**.
+3. Use the **Wars / Economy** switch to move between the two views.
+
+> [!TIP]
+> The example is a late-game Switzerland campaign (November 1907) with **212 wars, 1,521 battles** and full economy data. It is about 6.5 MiB to download and about 42 MiB once your browser decompresses it.
+
+### Run it locally
+
+You need Git, Node.js with npm, and Python 3. The built parser is committed, so Rust is not required just to run the app.
 
 ```sh
-npm run serve       # python3 -m http.server 8765 -d site
-# open http://127.0.0.1:8765/
+git clone https://github.com/PyroFlareX/Vic2-Save-Analyzer.git
+cd Vic2-Save-Analyzer
+npm run serve
 ```
 
-The whole `site/` directory must be served over HTTP(S), including its ES
-modules, `parser.wasm` and fonts. No CDN is used. Drop an extracted `.v2` file
-anywhere, or load the example save (a compressed 43 MB Switzerland 1907 save
-with full war and economy data, decompressed in your browser). The cabinet
-reads UTF-8 and Windows-1252 saves.
-Select a piece twice to open it, or open a ledger row directly. Use the Wars /
-Economy switch to open the Economy dashboard, then Overview, Prices, Production
-and Population; select a row to see details. The economy dashboard includes a
-3D observatory that stays 3D even when the War Cabinet is in 2D Ledger mode;
-only browsers without WebGL2 fall back to the 2D charts. Press `?` for
-shortcuts.
+Then open <http://127.0.0.1:8765/>.
 
-The table shows schematic formations, not geographic positions. Land casualties
-and naval losses are separate. First date is the earliest recorded belligerent
-addition; last action is the save's `action` date, not the war's start date.
+Without npm:
 
-### WASM parser
+```sh
+python3 -m http.server 8765 -d site
+```
 
-Source: `tools/vic2-parser/` (Rust, no external crates, compiled for
-`wasm32-unknown-unknown`).
+The app must be served over HTTP(S); opening `index.html` directly from disk will not work. Three.js and the fonts are bundled, so no CDN is needed.
+
+### Controls
+
+| Input | Action |
+| --- | --- |
+| Click a piece, then click it again | Select, then open |
+| Drag / Shift + drag / wheel | Orbit / pan / zoom |
+| `↑` `↓` / `Home` `End` | Move through ledger rows |
+| `Enter` / `Esc` | Open / up one level |
+| `[` / `]` | Previous / next war or battle |
+| `/` / `?` | Search wars / show help |
+| Arrow keys on the focused table | Pan |
+| `Q` `E` / `+` `−` / `0` | Rotate / zoom / reset view |
+
+## 🔍 How it works
+
+```mermaid
+flowchart LR
+    A[".v2 save<br/>on your device"] --> B["parser.js"]
+    B --> C["parser.wasm<br/>(Rust)"]
+    C --> D["JSON data"]
+    D --> E["War Cabinet"]
+    D --> F["Economy dashboard<br/>+ 3D Observatory"]
+```
+
+The parser in [`tools/vic2-parser/`](tools/vic2-parser/) is Rust with **no external crates**, compiled for `wasm32-unknown-unknown` into [`site/parser.wasm`](site/parser.wasm) (about 182 KB). It:
+
+- reads **UTF-8** saves and falls back to **Windows-1252**
+- extracts active and previous wars, their battles and units, the save date and player tag
+- extracts global market prices and economic data for **every country tag**
+
+The site itself is plain HTML, CSS and JavaScript modules, served by [Cloudflare Workers Static Assets](https://developers.cloudflare.com/workers/static-assets/). It has no bundling step.
+
+## 📁 Repository layout
+
+```text
+.
+├── site/                   # The deployed web app
+│   ├── index.html
+│   ├── parser.js           # JavaScript wrapper around the WASM parser
+│   ├── parser.wasm         # Compiled parser
+│   ├── js/                 # Models, views, 3D war table and economy scenes
+│   ├── styles.css, panels.css
+│   ├── vendor/             # Three.js bundle and license
+│   ├── fonts/              # Local fonts and licenses
+│   ├── example.v2.gz       # Built-in example save
+│   └── economy-sample.v2   # Compact economy test fixture
+├── tools/vic2-parser/      # Rust parser source
+├── tests/                  # Parser tests, UI smoke test, war fixture
+├── .github/workflows/      # ci.yml and deploy.yml
+├── package.json
+└── wrangler.jsonc          # Cloudflare Worker configuration
+```
+
+## 🔧 Development
+
+### Rebuild the parser
+
+Requires a Rust toolchain installed through [rustup](https://rustup.rs/).
 
 ```sh
 rustup target add wasm32-unknown-unknown
 npm run build:wasm
 ```
 
-This writes `site/parser.wasm` (≈159 KB). Parser regression tests:
+This builds a release binary and copies it to `site/parser.wasm`.
+
+### Test
+
+Parser regression tests run against the committed `parser.wasm`, so rebuild first if you changed the Rust source:
 
 ```sh
 npm test
-VIC2_REAL_SAVE="/path/to/save.v2" npm test   # optional real-save assertions
 ```
+
+The browser smoke test drives the app in headless Chromium, using SwiftShader for software WebGL:
+
+```sh
+npm ci
+npx playwright install chromium
+npm run test:ui
+```
+
+On Linux, `npx playwright install --with-deps chromium` also installs the system libraries, as CI does.
+
+Both test scripts have extra checks enabled by `VIC2_REAL_SAVE`. Their expected values belong to one particular 1836 Japan campaign, so pointing the variable at a different save will fail those assertions.
+
+[CI](.github/workflows/ci.yml) runs on pushes to `main`, on pull requests, and on demand. It tests the committed parser, rebuilds and retests it, and runs the UI smoke test.
 
 ### Deploy
 
-Config lives in `wrangler.jsonc` (`assets.directory: ./site`, custom domain
-`vic2save.thelongcentury.com`). Push to the `deploy` branch to run CI
-verification and deploy automatically; or deploy manually:
+Pushing to the `deploy` branch, or running the [deploy workflow](.github/workflows/deploy.yml) manually, rebuilds the parser, runs both test suites and publishes `site/` to the `vic2-save-analyzer` Worker. The workflow needs these repository secrets:
+
+- `CLOUDFLARE_API_TOKEN`
+- `CLOUDFLARE_ACCOUNT_ID`
+
+To deploy from your own machine with Cloudflare credentials:
 
 ```sh
-npx wrangler login   # once
+npx wrangler@4 login
 npm run deploy
 ```
 
-The GitHub Actions deploy workflow requires repository secrets
-`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` (same names as the other
-Cloudflare sites). CI (`.github/workflows/ci.yml`) runs the Rust WASM build +
-parser tests and the Playwright headless UI smoke test on pushes to `main` and
-PRs. Save files are parsed in the browser; nothing is uploaded.
+[`wrangler.jsonc`](wrangler.jsonc) targets the `vic2save.thelongcentury.com` custom domain. If you deploy a fork, change the Worker name and route first.
 
-## Original desktop app
+## 📌 Limitations
 
-The original C++/Vulkan code remains in `src/` and `Engine/`. It requires
-CMake, Vulkan, and Conan (`conanfile.txt`); the Eco analyzer was never finished
-in that version.
+- **Formations are schematic.** Their placement on the table is not a geographic position.
+- **Land casualties and naval losses are separate** figures.
+- **Extract compressed saves first.** Your own files must be plain-text `.v2`; only the built-in example is decompressed by the app.
+- **The example needs `DecompressionStream`.** In a browser without it, open a local `.v2` file instead.
+- **No cloud upload or storage.** Everything happens in the browser.
+- **The 3D views need WebGL2.** War views offer a 2D Ledger, and the economy falls back to charts.
 
-## License
+## 🏺 Legacy C++ desktop app
 
-MIT — see `LICENSE`.
+This project began as a C++ / Vulkan / ImGui desktop application. `main` now holds only the web app, and the original is preserved for the curious:
+
+**[➜ Browse the `legacy-cpp` branch](https://github.com/PyroFlareX/Vic2-Save-Analyzer/tree/legacy-cpp)**
+
+It is archived. It was built with CMake, Vulkan and Conan, and its economy analyzer was never finished. For day-to-day use, choose the [web app](https://vic2save.thelongcentury.com).
+
+## 🙏 Credits and license
+
+- [Three.js](https://threejs.org/) r188 with OrbitControls, MIT ([license](site/vendor/LICENSE-three.txt))
+- [Libre Caslon Display](site/fonts/OFL-libre-caslon-display.txt) and [Alegreya Sans](site/fonts/OFL-alegreya-sans.txt), SIL Open Font License
+
+This project is released under the [MIT License](LICENSE), © 2021 PyroFlareX.
+
+*Victoria 2 is a Paradox Interactive game. This is an unofficial community tool.*
