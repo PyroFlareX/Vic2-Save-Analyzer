@@ -30,17 +30,30 @@ function numberLine(history) {
   return history.filter(value => typeof value === 'number' && Number.isFinite(value));
 }
 
+let chartUid = 0;
+function nextChartId(prefix) {
+  chartUid += 1;
+  return `${prefix}-${chartUid}`;
+}
+
 function sparkline(history, label) {
   const values = numberLine(history);
   if (values.length < 2) return null;
   const width = 80, height = 24, pad = 2;
   const min = Math.min(...values), max = Math.max(...values);
-  const span = max - min || 1;
-  const points = values.map((value, index) => {
-    const x = pad + (index / (values.length - 1)) * (width - pad * 2);
-    const y = height - pad - ((value - min) / span) * (height - pad * 2);
-    return `${x.toFixed(1)},${y.toFixed(1)}`;
-  }).join(' ');
+  const flat = max === min;
+  const span = flat ? 1 : max - min;
+  const yFor = value => flat ? height / 2 : height - pad - ((value - min) / span) * (height - pad * 2);
+  const coords = values.map((value, index) => ({
+    x: pad + (index / (values.length - 1)) * (width - pad * 2),
+    y: yFor(value)
+  }));
+  const points = coords.map(({ x, y }) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+  const area = `M${coords[0].x.toFixed(1)},${(height - pad).toFixed(1)} ` +
+    coords.map(({ x, y }) => `L${x.toFixed(1)},${y.toFixed(1)}`).join(' ') +
+    ` L${coords[coords.length - 1].x.toFixed(1)},${(height - pad).toFixed(1)} Z`;
+  const last = coords[coords.length - 1];
+  const gradientId = nextChartId('spark-fill');
   const desc = `${label}: ${values.map(value => fmtPrice(value)).join(', ')}`;
   return svgEl('svg', {
     class: 'sparkline',
@@ -51,6 +64,13 @@ function sparkline(history, label) {
     'aria-label': desc,
     focusable: 'false'
   }, [
+    svgEl('defs', null, [
+      svgEl('linearGradient', { id: gradientId, x1: '0', y1: '0', x2: '0', y2: '1' }, [
+        svgEl('stop', { offset: '0', 'stop-color': 'currentColor', 'stop-opacity': '.42' }),
+        svgEl('stop', { offset: '1', 'stop-color': 'currentColor', 'stop-opacity': '0' })
+      ])
+    ]),
+    svgEl('path', { class: 'sparkline-area', d: area, fill: `url(#${gradientId})`, stroke: 'none' }),
     svgEl('polyline', {
       class: 'sparkline-line',
       points,
@@ -59,7 +79,8 @@ function sparkline(history, label) {
       'stroke-width': '1.5',
       'stroke-linejoin': 'round',
       'stroke-linecap': 'round'
-    })
+    }),
+    svgEl('circle', { class: 'sparkline-dot', cx: last.x.toFixed(1), cy: last.y.toFixed(1), r: '1.7', fill: 'currentColor' })
   ]);
 }
 
@@ -68,34 +89,57 @@ function historyChart(history, label) {
   if (values.length < 1) return null;
   const width = 320, height = 150, padX = 14, padTop = 16, padBottom = 22;
   const min = Math.min(...values), max = Math.max(...values);
-  const span = max - min || 1;
+  const flat = max === min;
+  const span = flat ? 1 : max - min;
   const xFor = index => values.length === 1
     ? width / 2
     : padX + (index / (values.length - 1)) * (width - padX * 2);
-  const yFor = value => padTop + (1 - (value - min) / span) * (height - padTop - padBottom);
-  const points = values.map((value, index) => `${xFor(index).toFixed(1)},${yFor(value).toFixed(1)}`).join(' ');
+  const yFor = value => flat
+    ? padTop + (height - padTop - padBottom) / 2
+    : padTop + (1 - (value - min) / span) * (height - padTop - padBottom);
+  const coords = values.map((value, index) => ({ x: xFor(index), y: yFor(value) }));
+  const points = coords.map(({ x, y }) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+  const baseY = height - padBottom;
+  const area = `M${coords[0].x.toFixed(1)},${baseY.toFixed(1)} ` +
+    coords.map(({ x, y }) => `L${x.toFixed(1)},${y.toFixed(1)}`).join(' ') +
+    ` L${coords[coords.length - 1].x.toFixed(1)},${baseY.toFixed(1)} Z`;
+  const gradientId = nextChartId('econ-area');
   const desc = `${label}: ${values.map(value => fmtPrice(value)).join(' → ')}`;
   const children = [
+    svgEl('defs', null, [
+      svgEl('linearGradient', { id: gradientId, x1: '0', y1: '0', x2: '0', y2: '1' }, [
+        svgEl('stop', { offset: '0', 'stop-color': 'currentColor', 'stop-opacity': '.46' }),
+        svgEl('stop', { offset: '1', 'stop-color': 'currentColor', 'stop-opacity': '0' })
+      ])
+    ]),
+    ...['0.25', '0.5', '0.75'].map(frac => svgEl('line', {
+      class: 'econ-chart-grid',
+      x1: padX, x2: width - padX,
+      y1: (padTop + (height - padTop - padBottom) * Number(frac)).toFixed(1),
+      y2: (padTop + (height - padTop - padBottom) * Number(frac)).toFixed(1),
+      stroke: 'currentColor', 'stroke-opacity': '.12', 'stroke-dasharray': '3 4'
+    })),
     svgEl('line', {
       class: 'econ-chart-base',
       x1: padX, x2: width - padX,
-      y1: height - padBottom, y2: height - padBottom,
+      y1: baseY, y2: baseY,
       stroke: 'currentColor', 'stroke-opacity': '.35'
     }),
+    svgEl('path', { class: 'econ-chart-area', d: area, fill: `url(#${gradientId})`, stroke: 'none' }),
     svgEl('polyline', {
       class: 'econ-chart-line',
       points,
       fill: 'none',
       stroke: 'currentColor',
-      'stroke-width': '2',
+      'stroke-width': '2.2',
       'stroke-linejoin': 'round',
       'stroke-linecap': 'round'
     }),
-    ...values.map((value, index) => svgEl('circle', {
-      class: 'econ-chart-dot',
-      cx: xFor(index).toFixed(1),
-      cy: yFor(value).toFixed(1),
-      r: '3',
+    ...coords.map(({ x, y }, index) => svgEl('circle', {
+      class: 'econ-chart-dot' + (index === coords.length - 1 ? ' is-latest' : ''),
+      cx: x.toFixed(1),
+      cy: y.toFixed(1),
+      r: index === coords.length - 1 ? '3.6' : '2.6',
       fill: 'currentColor'
     }))
   ];
@@ -497,6 +541,19 @@ function kpiCard(label, value, sub) {
   );
 }
 
+function observatorySlot(section) {
+  return h('div', {
+    class: 'econ-observatory-slot',
+    'data-econ-3d-slot': '',
+    'data-section': section
+  },
+    h('div', { class: 'econ-observatory-placeholder' },
+      h('span', { class: 'eyebrow', text: '3D Observatory' }),
+      h('p', { class: 'econ-observatory-note', text: 'Raising the interactive 3D observatory…' })
+    )
+  );
+}
+
 function overviewDashboard(economy) {
   const { country, pops, production, market } = economy;
   const cards = h('div', { class: 'econ-cards', id: 'econ-cards', role: 'list', 'aria-label': 'Economy summary' },
@@ -570,6 +627,10 @@ export function renderEconomyDashboard(store, api) {
       h('a', { class: 'open-link', href: '#/load', text: 'Open another' })
     ));
     return inner;
+  }
+
+  if (section === 'overview' || availableRows(economy, section)) {
+    inner.append(observatorySlot(section));
   }
 
   if (section === 'overview') {

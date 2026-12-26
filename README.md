@@ -3,8 +3,8 @@
 A Victoria 2 save analyzer. Originally a C++/Vulkan/ImGui desktop app; now a
 static browser app that parses `.v2` saves locally inside a WebAssembly parser
 and shows wars, battles, casualties, and armies in an interactive 3D "War
-Cabinet", plus economic analysis of world prices, budget, production and
-population classes.
+Cabinet", plus a 3D "Economic Observatory" for world prices, budget,
+production and population classes.
 
 Production URL: **https://vic2save.thelongcentury.com**
 
@@ -25,6 +25,9 @@ Static site in `site/`, no deploy build step required:
 - `site/js/economyModel.js`, `site/js/views/economy.js` — economy view-model and
   Overview / Prices / Production / Population dashboard with dossiers and SVG
   price charts
+- `site/js/economy3d.js` — interactive Three.js economic observatory scenes:
+  Overview diorama, Market Tides price ribbons, Industrial Skyline towers and
+  Social Stratigraphy class pillars (orbit/zoom, click to select or navigate)
 - `site/js/views/`, `site/js/dom.js` — searchable ledger, campaign dossiers and
   unit comparisons
 - `site/js/stage/` — interactive 3D table, campaigns and army formations
@@ -47,8 +50,10 @@ modules, `parser.wasm` and fonts. No CDN is used. Drop an extracted `.v2` file
 anywhere, or load the sample. The cabinet reads UTF-8 and Windows-1252 saves.
 Select a piece twice to open it, or open a ledger row directly. Use the Wars /
 Economy switch to open the Economy dashboard, then Overview, Prices, Production
-and Population; select a row to see details. Press `?` for shortcuts. The 2D
-Ledger works without WebGL2.
+and Population; select a row to see details. The economy dashboard includes a
+3D observatory that stays 3D even when the War Cabinet is in 2D Ledger mode;
+only browsers without WebGL2 fall back to the 2D charts. Press `?` for
+shortcuts.
 
 The table shows schematic formations, not geographic positions. Land casualties
 and naval losses are separate. First date is the earliest recorded belligerent

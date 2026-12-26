@@ -10,13 +10,98 @@ const controls = ['#choose', '#sample', '#file-input'].map($);
 const defaults = { filter: 'all', query: '', hideEmpty: false, sort: 'recorded', warSort: 'recorded', reverse: false, warsReverse: false, battlesReverse: false, scale: 'sqrt', economyQuery: '', economySort: 'price', economyReverse: false };
 const store = { ...defaults, model: null, fileName: '', route: { view: 'load' }, selected: null, hover: null, rows: [], mode: '3d' };
 let stage, loading = false, ready = false, modeRequest = 0;
+let economy3d = null, economy3dModule = null, economy3dFailed = false, webgl2Available = null;
 try { if (localStorage.getItem('vic2-mode') === '2d') store.mode = '2d'; } catch { /* Storage is optional. */ }
 if (new URLSearchParams(location.search).has('debug')) {
   window.__vic2 = { store, get model() { return store.model; }, get stage() { return stage; } };
 }
-const panels = createPanels({ ledger: $('#ledger'), dossier: $('#dossier'), change, hover, open, step, select });
+const panels = createPanels({
+  ledger: $('#ledger'), dossier: $('#dossier'), change, hover, open, step, select,
+  onRender: store => { syncEconomyObservatory(store); },
+  onHighlight: store => { economy3d?.update(store); }
+});
 const announce = message => { $('#live').textContent = message; };
 const frame = () => new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+
+function hasWebGL2() {
+  if (webgl2Available !== null) return webgl2Available;
+  try {
+    const probe = document.createElement('canvas');
+    const gl = probe.getContext('webgl2');
+    webgl2Available = !!gl;
+    if (gl) gl.getExtension('WEBGL_lose_context')?.loseContext();
+  } catch { webgl2Available = false; }
+  return webgl2Available;
+}
+function destroyEconomy3d() {
+  economy3d?.dispose();
+  economy3d = null;
+}
+function setObservatoryNote(slot, text) {
+  slot.classList.add('is-fallback');
+  const note = slot.querySelector('.econ-observatory-note');
+  if (note) note.textContent = text;
+}
+async function syncEconomyObservatory(store) {
+  const wanted = store.route?.view === 'economy' && store.model?.economy?.available === true;
+  if (!wanted) {
+    destroyEconomy3d();
+    return;
+  }
+  const slot = document.querySelector('#economy-dashboard [data-econ-3d-slot]');
+  if (!slot) return;
+  if (!hasWebGL2()) {
+    destroyEconomy3d();
+    setObservatoryNote(slot, '3D observatory requires WebGL2 — showing 2D charts below.');
+    return;
+  }
+  if (economy3d) {
+    if (economy3d.element.parentNode !== slot) slot.replaceChildren(economy3d.element);
+    economy3d.update(store);
+    return;
+  }
+  if (economy3dFailed) {
+    setObservatoryNote(slot, '3D observatory could not start — showing 2D charts below.');
+    return;
+  }
+  if (!economy3dModule) {
+    economy3dModule = import('./economy3d.js').catch(error => {
+      console.warn('3D economy unavailable:', error);
+      economy3dFailed = true;
+      economy3dModule = null;
+      return null;
+    });
+  }
+  const module = await economy3dModule;
+  if (!module) {
+    const currentSlot = document.querySelector('#economy-dashboard [data-econ-3d-slot]');
+    if (currentSlot) setObservatoryNote(currentSlot, '3D observatory could not start — showing 2D charts below.');
+    return;
+  }
+  if (!(store.route?.view === 'economy' && store.model?.economy?.available === true)) {
+    destroyEconomy3d();
+    return;
+  }
+  if (!economy3d) {
+    try {
+      economy3d = module.createEconomyObservatory({
+        onSelect: select,
+        onHover: hover,
+        onNavigate: section => { location.hash = economySection(section).hash; }
+      });
+    } catch (error) {
+      console.warn('3D economy unavailable:', error);
+      economy3dFailed = true;
+    }
+  }
+  const currentSlot = document.querySelector('#economy-dashboard [data-econ-3d-slot]');
+  if (!currentSlot || !economy3d) {
+    if (currentSlot) setObservatoryNote(currentSlot, '3D observatory could not start — showing 2D charts below.');
+    return;
+  }
+  if (economy3d.element.parentNode !== currentSlot) currentSlot.replaceChildren(economy3d.element);
+  economy3d.update(store);
+}
 
 function tab(name) {
   body.dataset.tab = name;
@@ -169,12 +254,14 @@ function renderRoute() {
     if (store.mode === '2d') $('#panels').scrollTop = 0;
   }
   if (route.view === 'economy') {
-    // Economy has no 3D pieces: leave the stage dormant instead of syncing it.
+    // The economy dashboard owns a separate 3D observatory canvas.
+    syncEconomyObservatory(store);
   } else if (old.view === 'economy' && route.view !== 'load' && store.mode === '3d' && !stage) {
     setMode('3d', false);
   } else {
     stage?.sync(store);
   }
+  if (route.view === 'load') destroyEconomy3d();
   const heading = $(load ? '#load-title' : '#dossier-title');
   if (heading?.getClientRects().length) heading.focus({ preventScroll: true });
   else $('#list-tab').focus({ preventScroll: true });
@@ -235,6 +322,7 @@ function status(text, kind = '') {
 async function load(file) {
   if (!ready || loading) return;
   loading = true;
+  destroyEconomy3d();
   if (store.route.view !== 'load') location.hash = '#/load';
   const fileName = file?.name ?? 'sample.v2';
   status(file ? `Reading ${(file.size / 1e6).toFixed(1)} MB…` : 'Reading sample…', 'reading');

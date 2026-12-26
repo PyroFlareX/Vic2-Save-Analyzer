@@ -3,7 +3,7 @@ import { renderDossier } from './dossier.js';
 import { renderEconomyDashboard, renderEconomyDossier } from './economy.js';
 import { effectiveSelected } from '../dom.js';
 
-export function createPanels({ ledger, dossier, change, hover, open, step, select }) {
+export function createPanels({ ledger, dossier, change, hover, open, step, select, onRender, onHighlight }) {
   const api = { change, hover, open, step, select };
   let selected, hovered;
   const row = id => id == null ? null : ledger.querySelector(`[data-row-id="${id}"]`);
@@ -28,6 +28,7 @@ export function createPanels({ ledger, dossier, change, hover, open, step, selec
       replacement?.focus({ preventScroll: true });
       if (caret) replacement?.setSelectionRange(...caret);
     } else if (!is2d) reveal(selected);
+    onRender?.(store);
   }
 
   function highlight(store) {
@@ -37,7 +38,10 @@ export function createPanels({ ledger, dossier, change, hover, open, step, selec
       row(hovered)?.classList.add('is-hover');
     }
     const next = effectiveSelected(store);
-    if (next === selected) return;
+    if (next === selected) {
+      onHighlight?.(store);
+      return;
+    }
     const oldRow = row(selected);
     oldRow?.classList.remove('is-selected');
     oldRow?.removeAttribute('aria-current');
@@ -54,6 +58,7 @@ export function createPanels({ ledger, dossier, change, hover, open, step, selec
       if (stop) stop.tabIndex = 0;
       reveal(selected);
     }
+    onHighlight?.(store);
   }
   return { render, highlight };
 }

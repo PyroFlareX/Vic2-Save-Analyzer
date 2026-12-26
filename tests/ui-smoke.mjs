@@ -205,6 +205,17 @@ async function main() {
     assert.ok(await page.locator('#econ-cards .econ-card').count() >= 6, 'overview KPI cards');
     assert.ok(await page.locator('#economy-dashboard .econ-bar').count() >= 2, 'overview budget/pop bars');
     assert.equal(await page.locator('#econ-rows .econ-row').count(), 0, 'overview has no table rows');
+    await page.waitForSelector('#economy-dashboard .econ-observatory canvas', { state: 'visible' });
+    assert.equal(await page.locator('.econ-observatory-placeholder').count(), 0, '3D observatory placeholder replaced');
+    assert.match(await page.innerText('.econ-obs-title'), /Economic Observatory/);
+    await page.waitForFunction(() => {
+      const labels = [...document.querySelectorAll('.econ-3d-label:not([hidden])')].map(el => el.textContent);
+      return labels.some(t => /Treasury/.test(t)) && labels.some(t => /Markets/.test(t)) && labels.some(t => /Society/.test(t));
+    });
+    const overviewLabels = await page.evaluate(() =>
+      [...document.querySelectorAll('.econ-3d-label:not([hidden])')].map(el => el.textContent));
+    assert.ok(overviewLabels.some(t => /Budget/.test(t)), 'overview 3D budget label');
+    assert.ok(overviewLabels.some(t => /Industry/.test(t)), 'overview 3D industry label');
 
     // Prices section: rows, sparklines, row dossier chart, search, sort and reverse.
     await page.click('#econ-tab-prices');
@@ -217,6 +228,12 @@ async function main() {
     assert.equal(await page.evaluate(() => document.body.dataset.economySection), 'prices');
     await page.waitForFunction(() =>
       [...document.querySelectorAll('#econ-rows .econ-row')].filter(el => !el.hidden && el.getClientRects().length).length === 3);
+    await page.waitForFunction(() => document.querySelector('.econ-observatory')?.dataset.section === 'prices');
+    assert.match(await page.innerText('.econ-obs-title'), /Market Tides/);
+    await page.waitForFunction(() => {
+      const labels = [...document.querySelectorAll('.econ-3d-label:not([hidden])')].map(el => el.textContent);
+      return labels.some(t => /Grain/.test(t)) && labels.some(t => /Iron/.test(t));
+    });
     const priceRowsText = await page.innerText('#econ-rows');
     assert.match(priceRowsText, /Grain/);
     assert.match(priceRowsText, /Coal/);
@@ -287,6 +304,10 @@ async function main() {
     assert.equal(await page.evaluate(() => document.body.dataset.economySection), 'production');
     await page.waitForFunction(() =>
       [...document.querySelectorAll('#econ-rows .econ-row')].filter(el => !el.hidden && el.getClientRects().length).length === 3);
+    await page.waitForFunction(() => document.querySelector('.econ-observatory')?.dataset.section === 'production');
+    assert.match(await page.innerText('.econ-obs-title'), /Industrial Skyline/);
+    await page.waitForFunction(() => [...document.querySelectorAll('.econ-3d-label:not([hidden])')]
+      .some(el => /Steel Factory/.test(el.textContent)));
     const productionText = await page.innerText('#econ-rows');
     assert.match(productionText, /RGO/);
     assert.match(productionText, /Factory/i);
@@ -315,6 +336,10 @@ async function main() {
     assert.equal(await page.evaluate(() => document.body.dataset.economySection), 'pops');
     await page.waitForFunction(() =>
       [...document.querySelectorAll('#econ-rows .econ-row')].filter(el => !el.hidden && el.getClientRects().length).length === 2);
+    await page.waitForFunction(() => document.querySelector('.econ-observatory')?.dataset.section === 'pops');
+    assert.match(await page.innerText('.econ-obs-title'), /Social Stratigraphy/);
+    await page.waitForFunction(() => [...document.querySelectorAll('.econ-3d-label:not([hidden])')]
+      .some(el => /Farmers/.test(el.textContent)));
     const popsText = await page.innerText('#econ-rows');
     assert.match(popsText, /Farmers/);
     assert.match(popsText, /Artisans/);
@@ -351,7 +376,21 @@ async function main() {
       }));
       assert.ok(econOverflow.scrollWidth <= econOverflow.width, `mobile economy ${section} overflow: ${econOverflow.scrollWidth} > ${econOverflow.width}`);
     }
+
+    // The economy observatory stays 3D even when the War Cabinet is in 2D Ledger mode.
     await page.setViewportSize({ width: 1440, height: 900 });
+    await page.click('#wars-nav');
+    await page.waitForSelector('body[data-view="wars"]');
+    await page.click('#ledger-mode');
+    await page.waitForSelector('body[data-mode="2d"]');
+    await page.click('#economy-nav');
+    await page.waitForSelector('.econ-observatory canvas', { state: 'visible' });
+    assert.equal(await page.evaluate(() => document.body.dataset.mode), '2d');
+    assert.ok(await page.evaluate(() => window.__vic2.stage === null), 'war stage stays 2D');
+    await page.click('#wars-nav');
+    await page.waitForSelector('body[data-view="wars"]');
+    await page.click('#table-mode');
+    await page.waitForFunction(() => window.__vic2.stage && document.body.dataset.mode === '3d');
     await settle(page);
 
     // Optional real-save check (local runs only; CI uses sample).
@@ -447,6 +486,8 @@ async function main() {
       assert.equal(await fallbackPage.evaluate(() => document.body.dataset.mode), '2d');
       assert.equal(await fallbackPage.evaluate(() => window.__vic2.stage === null), true);
       assert.match(await fallbackPage.innerText('#economy-dashboard'), /10,001/);
+      assert.equal(await fallbackPage.locator('.econ-observatory canvas').count(), 0, '3D observatory not created without WebGL2');
+      assert.match(await fallbackPage.innerText('.econ-observatory-placeholder'), /WebGL2/);
       assert.equal(fallbackRequests.some(url => url.endsWith('/three.bundle.min.js')), false, 'Three bundle not requested for economy fixture');
       assert.deepEqual(fallbackErrors, [], `fallback page errors: ${fallbackErrors.join(' | ')}`);
     } finally {
