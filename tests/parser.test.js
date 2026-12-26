@@ -123,6 +123,36 @@ async function main() {
   const exampleTags = Object.keys(exampleCountries);
   assert.equal(exampleTags.length, 309, 'example country count');
   assert.deepEqual(exampleTags, exampleTags.slice().sort(), 'example country tags sorted');
+  assert.ok(Array.isArray(exampleEcon.globalFlags), 'example global flags list');
+  for (const flag of ['day_one_grants', 'host_nation_picked', 'host_flag_tagmove', 'canals']) {
+    assert.ok(exampleEcon.globalFlags.includes(flag), `example global flag ${flag}`);
+  }
+  assert.ok(exampleEcon.country.flags.includes('host_nation'), 'example player host_nation flag');
+  assert.ok(exampleCountries.LCT.country.flags.includes('ghostland'), 'LCT ghostland flag');
+  assert.ok(exampleCountries.LCT.country.flags.includes('world_bank_off'), 'LCT world_bank_off flag');
+  assert.ok(exampleCountries.LCT.country.flags.includes('showing_host_decisions'), 'LCT showing_host_decisions flag');
+  assert.ok(exampleCountries.GHO.country.flags.includes('ghostland'), 'GHO ghostland flag');
+  const lctWorldBankFactory = exampleCountries.LCT.production.factories.byType
+    .find(item => item.building === 'world_bank_factory');
+  assert.ok(lctWorldBankFactory, 'LCT world_bank_factory present');
+  assert.equal(lctWorldBankFactory.count, 10, 'LCT world_bank_factory count');
+  const injectionTags = [];
+  let injectionCount = 0;
+  let injectionMoney = 0;
+  for (const [tag, entry] of Object.entries(exampleCountries)) {
+    const factories = entry.production?.factories;
+    if (!factories) continue;
+    if (factories.injectionCount > 0 || factories.injectedMoney > 0) {
+      injectionTags.push(tag);
+      injectionCount += factories.injectionCount;
+      injectionMoney += factories.injectedMoney;
+    }
+  }
+  assert.equal(injectionCount, 15, 'example active factory injections');
+  near(injectionMoney, 5902391.2964, 'example injected money', 0.01);
+  assert.deepEqual(injectionTags.sort(), ['CHI', 'MEX', 'PBA', 'PER', 'RUS', 'SCA', 'SWI', 'USA'], 'example injection tags');
+  assert.equal(exampleCountries.SWI.production.factories.injectionCount, 1, 'SWI injection count');
+  near(exampleCountries.SWI.production.factories.injectedMoney, 159004.85229, 'SWI injected money', 0.01);
   const swiEntry = exampleCountries.SWI;
   assert.equal(swiEntry.tag, 'SWI', 'SWI country entry tag');
   assert.deepEqual(swiEntry.country, exampleEcon.country, 'SWI country entry matches legacy values');
@@ -154,6 +184,10 @@ async function main() {
   const econ = economy.economy;
   assert.equal(econ.available, true, 'economy fixture has economy data');
   assert.ok(econ.market && econ.country && econ.production && econ.pops, 'all economy sections present');
+  assert.deepEqual(econ.globalFlags, [], 'fixture has no global flags');
+  assert.deepEqual(econ.country.flags, [], 'fixture player has no flags');
+  assert.equal(econ.production.factories.injectionCount, 0, 'fixture injection count');
+  near(econ.production.factories.injectedMoney, 0, 'fixture injected money');
 
   const market = econ.market;
   assert.equal(market.lastUpdate, '1836.10.28', 'market last update');

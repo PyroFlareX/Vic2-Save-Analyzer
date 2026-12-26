@@ -217,6 +217,92 @@ async function main() {
     assert.match(await page.innerText('#economy-dashboard'), /7,776,801/);
     assert.match(await page.innerText('.econ-obs-title'), /Economic Observatory/);
 
+    // PUIR tag/flag analysis is opt-in; the built-in example is a PUIR save.
+    assert.equal(await page.locator('#econ-puir').count(), 1, 'PUIR checkbox present in the economy panel');
+    assert.equal(await page.isChecked('#econ-puir'), false, 'PUIR mode off by default');
+    assert.equal(await page.locator('#econ-puir-card').count(), 0, 'no PUIR card before enabling');
+    const puirOffLabels = await page.evaluate(() =>
+      Object.fromEntries([...document.querySelectorAll('#econ-tag option')]
+        .filter(option => ['SWI', 'LCT', 'GHO'].includes(option.value))
+        .map(option => [option.value, option.textContent])));
+    assert.match(puirOffLabels.SWI, /SWI · Player/, 'player label plain without PUIR');
+    assert.equal(puirOffLabels.LCT, 'LCT', 'LCT label plain without PUIR');
+    assert.equal(puirOffLabels.GHO, 'GHO', 'GHO label plain without PUIR');
+
+    await page.check('#econ-puir');
+    await page.waitForFunction(() =>
+      window.__vic2.store.puirMode === true &&
+      document.body.dataset.view === 'economy' &&
+      document.querySelector('#econ-puir-card'));
+    const puirCardText = await page.innerText('#econ-puir-card');
+    assert.match(puirCardText, /PUIR mod analysis/i);
+    assert.match(puirCardText, /World Bank/i);
+    assert.match(puirCardText, /LCT/);
+    assert.match(puirCardText, /Liechtenstein/);
+    assert.match(puirCardText, /10 world_bank_factory/);
+    assert.match(puirCardText, /Ghost Country/i);
+    assert.match(puirCardText, /GHO/);
+    assert.match(puirCardText, /Host nation/i);
+    assert.match(puirCardText, /SWI/);
+    assert.match(puirCardText, /15 active/);
+    assert.match(puirCardText, /5,902,391/);
+    assert.match(puirCardText, /Factory funding injections/i);
+    assert.match(puirCardText, /day_one_grants/);
+    assert.match(puirCardText, /Give Host Money/);
+    await page.waitForSelector('#econ-puir-tag-note');
+    const swiPuirNote = await page.innerText('#econ-puir-tag-note');
+    assert.match(swiPuirNote, /Host nation/i);
+    assert.match(swiPuirNote, /host_nation/);
+    assert.match(swiPuirNote, /Factory injections 1 active/);
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll('#econ-tag option')]
+        .some(option => option.value === 'LCT' && /World Bank/.test(option.textContent)));
+    const puirOnLabels = await page.evaluate(() =>
+      Object.fromEntries([...document.querySelectorAll('#econ-tag option')]
+        .filter(option => ['SWI', 'LCT', 'GHO'].includes(option.value))
+        .map(option => [option.value, option.textContent])));
+    assert.match(puirOnLabels.SWI, /Host nation/);
+    assert.match(puirOnLabels.LCT, /World Bank/);
+    assert.match(puirOnLabels.GHO, /Ghost country/);
+
+    await page.selectOption('#econ-tag', 'LCT');
+    await page.waitForFunction(() => window.__vic2.store.economyTag === 'LCT');
+    await page.waitForFunction(() => /World Bank/.test(document.querySelector('#econ-puir-tag-note')?.textContent || ''));
+    const lctPuirNote = await page.innerText('#econ-puir-tag-note');
+    assert.match(lctPuirNote, /World Bank/i);
+    assert.match(lctPuirNote, /ghostland/);
+    assert.match(lctPuirNote, /world_bank_off/);
+    await page.waitForFunction(() => {
+      const dossier = document.querySelector('#dossier');
+      return dossier && /PUIR role/i.test(dossier.textContent) && /World Bank/i.test(dossier.textContent) && /ghostland/i.test(dossier.textContent);
+    });
+    const lctDossierText = await page.innerText('#dossier');
+    assert.match(lctDossierText, /World Bank factories/i);
+    assert.match(lctDossierText, /10/);
+
+    await page.click('#econ-tab-rankings');
+    await page.waitForFunction(() =>
+      window.__vic2.store.route.section === 'rankings' &&
+      document.body.dataset.economySection === 'rankings');
+    await page.waitForFunction(() =>
+      window.__vic2.store.rows.length === 307 &&
+      /307 of 307/.test(document.querySelector('#econ-count')?.textContent || ''));
+    assert.equal(await page.evaluate(() =>
+      window.__vic2.store.rows.some(row => row.tag === 'LCT' || row.tag === 'GHO')), false,
+      'PUIR utility tags excluded from rankings');
+    const rankPuirNote = await page.innerText('#econ-rank-puir-note');
+    assert.match(rankPuirNote, /PUIR utility tags excluded: GHO, LCT/);
+    assert.match(await page.innerText('#econ-rank-controls'), /307 of 307/);
+    await page.uncheck('#econ-puir');
+    await page.waitForFunction(() =>
+      window.__vic2.store.puirMode === false &&
+      window.__vic2.store.rows.length === 309);
+    assert.equal(await page.evaluate(() =>
+      window.__vic2.store.rows.some(row => row.tag === 'LCT') &&
+      window.__vic2.store.rows.some(row => row.tag === 'GHO')), true,
+      'utility tags return to rankings when PUIR mode is off');
+    assert.equal(await page.locator('#econ-rank-puir-note').count(), 0, 'exclusion note removed with PUIR off');
+
     // Full economy fixture: overview, section tabs, rows, filtering, sorting and dossiers.
     const economySample = path.join(siteDir, 'economy-sample.v2');
     await page.setInputFiles('#file-input', economySample);
@@ -269,6 +355,17 @@ async function main() {
       [...document.querySelectorAll('.econ-3d-label:not([hidden])')].map(el => el.textContent));
     assert.ok(overviewLabels.some(t => /Budget/.test(t)), 'overview 3D budget label');
     assert.ok(overviewLabels.some(t => /Industry/.test(t)), 'overview 3D industry label');
+
+    // PUIR support on a non-PUIR save: the checkbox stays usable but reports no markers.
+    assert.equal(await page.isChecked('#econ-puir'), false, 'PUIR mode reset when a new save loads');
+    await page.check('#econ-puir');
+    await page.waitForFunction(() =>
+      window.__vic2.store.puirMode === true && document.querySelector('#econ-puir-note'));
+    assert.match(await page.innerText('#econ-puir-note'), /no PUIR tags or flags were detected/i);
+    assert.equal(await page.locator('#econ-puir-card').count(), 0, 'no PUIR card when no markers are detected');
+    assert.match(await page.innerText('#econ-puir-row'), /No PUIR markers detected in this save/);
+    await page.uncheck('#econ-puir');
+    await page.waitForFunction(() => window.__vic2.store.puirMode === false);
 
     // Prices section: rows, sparklines, row dossier chart, search, sort and reverse.
     await page.click('#econ-tab-prices');

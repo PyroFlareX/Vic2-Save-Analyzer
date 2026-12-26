@@ -1014,6 +1014,7 @@ fn eco_is_country_tag(key: &str) -> bool {
 struct EcoTopScan<'a> {
     worldmarket: Option<&'a str>,
     budget_balance: Option<&'a str>,
+    global_flags: Option<&'a str>,
     player_country: Option<&'a str>,
     country_blocks: Vec<(&'a str, &'a str)>,
     provinces: Vec<(&'a str, &'a str, &'a str)>,
@@ -1023,6 +1024,7 @@ fn eco_scan_top<'a>(text: &'a str, player: &str) -> EcoTopScan<'a> {
     let mut scan = EcoTopScan {
         worldmarket: None,
         budget_balance: None,
+        global_flags: None,
         player_country: None,
         country_blocks: Vec::new(),
         provinces: Vec::new(),
@@ -1044,6 +1046,10 @@ fn eco_scan_top<'a>(text: &'a str, player: &str) -> EcoTopScan<'a> {
         } else if key == "budget_balance" {
             if scan.budget_balance.is_none() {
                 scan.budget_balance = Some(content);
+            }
+        } else if key == "flags" {
+            if scan.global_flags.is_none() {
+                scan.global_flags = Some(content);
             }
         }
         if !player.is_empty() && key == player && scan.player_country.is_none() {
@@ -1417,6 +1423,8 @@ struct EcoFactories {
     total_spending: f64,
     total_money: f64,
     total_workers: f64,
+    injected_money: f64,
+    injection_count: f64,
     by_type: Vec<EcoFactoryAgg>,
 }
 
@@ -1428,12 +1436,15 @@ fn eco_empty_factories() -> EcoFactories {
         total_spending: 0.0,
         total_money: 0.0,
         total_workers: 0.0,
+        injected_money: 0.0,
+        injection_count: 0.0,
         by_type: Vec::new(),
     }
 }
 
 struct EcoCountry {
     tag: String,
+    flags: Vec<String>,
     money: f64,
     bank_money: f64,
     bank_lent: f64,
@@ -1458,6 +1469,25 @@ struct EcoCountry {
     factories: EcoFactories,
 }
 
+fn eco_parse_flags_block(content: &str) -> Vec<String> {
+    let mut flags: Vec<String> = Vec::new();
+    let mut it = EcoFieldIter::new(content);
+    while let Some(f) = it.next() {
+        let key = match f.key {
+            Some(k) if !k.is_empty() => k,
+            _ => continue,
+        };
+        if let EcoVal::Str { raw, .. } = f.val {
+            if raw == "yes" || raw == "true" {
+                flags.push(key.to_string());
+            }
+        }
+    }
+    flags.sort();
+    flags.dedup();
+    flags
+}
+
 fn eco_add_building(content: &str, factories: &mut EcoFactories) {
     let mut building: Option<String> = None;
     let mut level: Option<f64> = None;
@@ -1465,6 +1495,8 @@ fn eco_add_building(content: &str, factories: &mut EcoFactories) {
     let mut spending: Option<f64> = None;
     let mut bmoney: Option<f64> = None;
     let mut workers: Option<f64> = None;
+    let mut injected_money: Option<f64> = None;
+    let mut injected_days: Option<f64> = None;
     let mut employment_seen = false;
     let mut it = EcoFieldIter::new(content);
     while let Some(f) = it.next() {
@@ -1516,6 +1548,24 @@ fn eco_add_building(content: &str, factories: &mut EcoFactories) {
                     }
                 }
             }
+            "injected_money" => {
+                if injected_money.is_none() {
+                    if let EcoVal::Str { raw, .. } = f.val {
+                        if let Some(n) = parse_num(raw) {
+                            injected_money = Some(n);
+                        }
+                    }
+                }
+            }
+            "injected_days" => {
+                if injected_days.is_none() {
+                    if let EcoVal::Str { raw, .. } = f.val {
+                        if let Some(n) = parse_num(raw) {
+                            injected_days = Some(n);
+                        }
+                    }
+                }
+            }
             "employment" => {
                 if !employment_seen {
                     employment_seen = true;
@@ -1536,12 +1586,18 @@ fn eco_add_building(content: &str, factories: &mut EcoFactories) {
     let spending = spending.unwrap_or(0.0);
     let bmoney = bmoney.unwrap_or(0.0);
     let workers = workers.unwrap_or(0.0);
+    let injected = injected_money.unwrap_or(0.0);
+    let injected_days = injected_days.unwrap_or(0.0);
     factories.count += 1.0;
     factories.levels += level;
     factories.total_income += income;
     factories.total_spending += spending;
     factories.total_money += bmoney;
     factories.total_workers += workers;
+    factories.injected_money += injected;
+    if injected > 0.0 || injected_days > 0.0 {
+        factories.injection_count += 1.0;
+    }
     if let Some(agg) = factories.by_type.iter_mut().find(|a| a.building == building) {
         agg.count += 1.0;
         agg.levels += level;
@@ -1655,6 +1711,8 @@ fn eco_collect_focus_strings(val: &Value, out: &mut Vec<String>) {
 }
 
 fn eco_parse_country_fast(content: &str, tag: &str, budget_history: Vec<f64>) -> EcoCountry {
+    let mut flags: Vec<String> = Vec::new();
+    let mut flags_seen = false;
     let mut money: Option<f64> = None;
     let mut tax_base: Option<f64> = None;
     let mut tariffs: Option<f64> = None;
@@ -1689,6 +1747,14 @@ fn eco_parse_country_fast(content: &str, tag: &str, budget_history: Vec<f64>) ->
             None => continue,
         };
         match key {
+            "flags" => {
+                if !flags_seen {
+                    flags_seen = true;
+                    if let EcoVal::Block(b) = f.val {
+                        flags = eco_parse_flags_block(b);
+                    }
+                }
+            }
             "money" => {
                 if money.is_none() {
                     if let EcoVal::Str { raw, .. } = f.val {
@@ -1843,6 +1909,7 @@ fn eco_parse_country_fast(content: &str, tag: &str, budget_history: Vec<f64>) ->
 
     EcoCountry {
         tag: tag.to_string(),
+        flags,
         money: money.unwrap_or(0.0),
         bank_money: bank_money.unwrap_or(0.0),
         bank_lent: bank_lent.unwrap_or(0.0),
@@ -2343,6 +2410,8 @@ fn write_country(out: &mut String, c: &EcoCountry) {
     write_num(out, c.state_savings);
     out.push_str(",\"stateInterest\":");
     write_num(out, c.state_interest);
+    out.push_str(",\"flags\":");
+    json_str_array(out, &c.flags);
     out.push('}');
 }
 
@@ -2383,6 +2452,10 @@ fn write_production(
     write_num(out, factories.total_money);
     out.push_str(",\"totalWorkers\":");
     write_num(out, factories.total_workers);
+    out.push_str(",\"injectedMoney\":");
+    write_num(out, factories.injected_money);
+    out.push_str(",\"injectionCount\":");
+    write_num(out, factories.injection_count);
     out.push_str(",\"byType\":[");
     for (i, f) in factories.by_type.iter().enumerate() {
         if i > 0 {
@@ -2522,6 +2595,7 @@ fn eco_owner_province_range(provinces: &[(&str, &str, &str)], owner: &str) -> (u
 fn write_economy(out: &mut String, text: &str, player: &str) {
     let mut scan = eco_scan_top(text, player);
     let budget_history = eco_collect_flat_numbers_opt(scan.budget_balance);
+    let global_flags = scan.global_flags.map(eco_parse_flags_block).unwrap_or_default();
     let market = scan.worldmarket.and_then(eco_parse_market);
 
     scan.country_blocks.sort_by(|a, b| a.0.cmp(&b.0));
@@ -2568,6 +2642,8 @@ fn write_economy(out: &mut String, text: &str, player: &str) {
 
     out.push_str("{\"available\":true,\"player\":");
     json_str(out, player);
+    out.push_str(",\"globalFlags\":");
+    json_str_array(out, &global_flags);
     out.push_str(",\"market\":");
     match &market {
         Some(m) => write_market(out, m),

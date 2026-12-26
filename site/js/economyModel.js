@@ -23,6 +23,16 @@ function titleLabel(value) {
   return s.replace(/(^|\s)(\S)/g, (_, gap, first) => gap + first.toUpperCase());
 }
 
+function flagList(raw) {
+  if (!Array.isArray(raw)) return [];
+  const flags = [];
+  for (const value of raw) {
+    const flag = text(value);
+    if (flag) flags.push(flag);
+  }
+  return Array.from(new Set(flags)).sort((a, b) => order.compare(a, b));
+}
+
 export function goodLabel(good) {
   return titleLabel(good);
 }
@@ -364,6 +374,7 @@ function normalizeCountry(raw) {
   };
   return {
     tag: text(source.tag),
+    flags: flagList(source.flags),
     money: num(source.money),
     bankMoney: num(source.bankMoney ?? source.bank_money),
     bankLent: num(source.bankLent ?? source.bank_lent),
@@ -452,6 +463,8 @@ function normalizeProduction(raw) {
     totalSpending: finiteOr(factorySource.totalSpending, byType.reduce((sum, item) => sum + item.spending, 0)),
     totalMoney: finiteOr(factorySource.totalMoney, byType.reduce((sum, item) => sum + item.money, 0)),
     totalWorkers: finiteOr(factorySource.totalWorkers, byType.reduce((sum, item) => sum + item.workers, 0)),
+    injectedMoney: num(factorySource.injectedMoney ?? factorySource.injected_money),
+    injectionCount: num(factorySource.injectionCount ?? factorySource.injection_count),
     byType
   };
   const artisanSource = source.artisans && typeof source.artisans === 'object' ? source.artisans : {};
@@ -553,12 +566,256 @@ export function buildEconomy(raw) {
   return {
     available: true,
     player: text(raw.player),
+    globalFlags: flagList(raw.globalFlags ?? raw.global_flags),
     market: raw.market && typeof raw.market === 'object' ? normalizeMarket(raw.market) : null,
     country: raw.country && typeof raw.country === 'object' ? normalizeCountry(raw.country) : null,
     production: raw.production && typeof raw.production === 'object' ? normalizeProduction(raw.production) : null,
     pops: raw.pops && typeof raw.pops === 'object' ? normalizePops(raw.pops) : null,
     countries: normalizeCountries(raw.countries)
   };
+}
+
+// ---------- PUIR (nurse_reno's IGoR_puir) support ----------
+
+export const PUIR_GLOBAL_FLAG_NOTES = {
+  day_one_grants: 'Day-one grants fired: +£100,000 to great powers and +£50,000 to other countries.',
+  host_nation_picked: 'A host nation has been picked for the campaign.',
+  host_flag_tagmove: 'Host flag follows tag swaps.',
+  canals: 'Ghost Country day-one canals decision fired.'
+};
+
+export const PUIR_COUNTRY_FLAG_NOTES = {
+  host_nation: 'Host nation flag — holds the host decisions and world-bank visibility.',
+  showing_host_decisions: 'Host decision menu is visible on this tag.',
+  ghostland: 'Ghostland utility tag flag — not a normal country.',
+  world_bank_off: 'World Bank / Ghost Country setup flag.',
+  deny_grant: 'Player opted out of PUIR player grants.',
+  show_ex_decisions: 'PUIR scenario and mechanics explanation decisions are visible.',
+  new_world_nation: 'Immigrant nation flag for the rotating Americas immigration system.',
+  north_american_immigrant_nation: 'North American immigration pool flag.',
+  south_american_immigrant_nation: 'South American immigration pool flag.'
+};
+
+export const PUIR_FLAG_NOTES = { ...PUIR_GLOBAL_FLAG_NOTES, ...PUIR_COUNTRY_FLAG_NOTES };
+
+const PUIR_TAG_LABELS = { LCT: 'Liechtenstein', GHO: 'Ghost Country' };
+const PUIR_CACHE = new WeakMap();
+
+function emptyPuir() {
+  return {
+    detected: false,
+    summary: '',
+    globalFlags: [],
+    relevantGlobalFlags: [],
+    hostNation: null,
+    worldBank: null,
+    ghostCountry: null,
+    utilityTags: [],
+    roles: {},
+    injections: { count: 0, money: 0, byTag: [] },
+    counts: {
+      hostNation: 0, ghostland: 0, worldBankOff: 0, showingHostDecisions: 0,
+      denyGrant: 0, newWorldNation: 0, northAmericanImmigrantNation: 0,
+      southAmericanImmigrantNation: 0, showExDecisions: 0
+    },
+    assumptions: []
+  };
+}
+
+export function puirAnalysis(economy) {
+  if (!economy || typeof economy !== 'object' || economy.available === false) return emptyPuir();
+  const countries = economy.countries && typeof economy.countries === 'object' ? economy.countries : null;
+  const countryKeys = countries ? Object.keys(countries) : [];
+  const hasCountries = countryKeys.length > 0;
+  const cacheKey = hasCountries ? countries : economy;
+  if (cacheKey && PUIR_CACHE.has(cacheKey)) return PUIR_CACHE.get(cacheKey);
+
+  const entries = hasCountries
+    ? countryKeys.map(key => countries[key]).filter(entry => entry && typeof entry === 'object')
+    : (economy.player || economy.country || economy.production || economy.pops
+      ? [{
+          tag: text(economy.player) || text(economy.country?.tag) || '',
+          country: economy.country ?? null,
+          production: economy.production ?? null,
+          pops: economy.pops ?? null
+        }]
+      : []);
+  const entryByTag = new Map();
+  for (const entry of entries) {
+    const tag = text(entry.tag);
+    if (tag) entryByTag.set(tag, entry);
+  }
+  const tags = new Set(entryByTag.keys());
+  const globalFlags = flagList(economy.globalFlags);
+  const flagsByTag = new Map();
+  for (const [tag, entry] of entryByTag) {
+    flagsByTag.set(tag, Array.isArray(entry.country?.flags) ? entry.country.flags : []);
+  }
+  const tagsWith = flag => Array.from(flagsByTag.entries())
+    .filter(([, flags]) => flags.includes(flag))
+    .map(([tag]) => tag)
+    .sort((a, b) => order.compare(a, b));
+
+  const hostNationTags = tagsWith('host_nation');
+  const ghostlandTags = tagsWith('ghostland');
+  const worldBankOffTags = tagsWith('world_bank_off');
+  const hostDecisionTags = tagsWith('showing_host_decisions');
+  const denyGrantTags = tagsWith('deny_grant');
+  const newWorldNationTags = tagsWith('new_world_nation');
+  const northTags = tagsWith('north_american_immigrant_nation');
+  const southTags = tagsWith('south_american_immigrant_nation');
+  const showExTags = tagsWith('show_ex_decisions');
+
+  const worldBankFactoryCounts = new Map();
+  for (const [tag, entry] of entryByTag) {
+    const byType = entry.production?.factories?.byType;
+    if (!Array.isArray(byType)) continue;
+    const wb = byType.find(item => item && item.building === 'world_bank_factory');
+    const count = num(wb?.count);
+    if (count > 0) worldBankFactoryCounts.set(tag, count);
+  }
+  const worldBankFactoryTag = Array.from(worldBankFactoryCounts.entries())
+    .sort((a, b) => b[1] - a[1] || order.compare(a[0], b[0]))[0]?.[0] || null;
+  const worldBankFactoryTotal = Array.from(worldBankFactoryCounts.values()).reduce((sum, n) => sum + n, 0);
+
+  const signatureGlobalFlags = globalFlags.filter(flag => flag in PUIR_GLOBAL_FLAG_NOTES);
+  const signatureCountryFlags = hostNationTags.length + ghostlandTags.length +
+    worldBankOffTags.length + hostDecisionTags.length;
+  const detected = signatureGlobalFlags.length > 0 || signatureCountryFlags > 0 || worldBankFactoryTotal > 0;
+  if (!detected) {
+    const result = emptyPuir();
+    if (cacheKey) PUIR_CACHE.set(cacheKey, result);
+    return result;
+  }
+
+  const playerTag = text(economy.player);
+  const hostPrimary = hostNationTags.includes(playerTag) ? playerTag : (hostNationTags[0] || null);
+  const hostNation = hostPrimary ? {
+    tag: hostPrimary,
+    tags: hostNationTags.slice(),
+    flags: flagsByTag.get(hostPrimary) || []
+  } : null;
+
+  const worldBankTag = worldBankFactoryTag || (tags.has('LCT') ? 'LCT' : null);
+  const worldBankEntry = worldBankTag ? entryByTag.get(worldBankTag) : null;
+  const worldBank = worldBankTag ? {
+    tag: worldBankTag,
+    label: PUIR_TAG_LABELS[worldBankTag] || '',
+    flags: flagsByTag.get(worldBankTag) || [],
+    money: worldBankEntry?.country ? num(worldBankEntry.country.money) : null,
+    factories: worldBankFactoryCounts.get(worldBankTag) || 0,
+    injectionCount: num(worldBankEntry?.production?.factories?.injectionCount),
+    injectedMoney: num(worldBankEntry?.production?.factories?.injectedMoney)
+  } : null;
+
+  const ghostTag = tags.has('GHO')
+    ? 'GHO'
+    : (ghostlandTags.find(tag => tag !== worldBankTag) || null);
+  const ghostCountry = ghostTag ? {
+    tag: ghostTag,
+    flags: flagsByTag.get(ghostTag) || []
+  } : null;
+
+  const utilityTags = Array.from(new Set([
+    ...ghostlandTags,
+    ...(tags.has('LCT') ? ['LCT'] : []),
+    ...(tags.has('GHO') ? ['GHO'] : [])
+  ])).sort((a, b) => order.compare(a, b));
+
+  const roles = {};
+  const addRole = (tag, role) => {
+    if (!tag) return;
+    roles[tag] = roles[tag] ? `${roles[tag]} · ${role}` : role;
+  };
+  hostNationTags.forEach(tag => addRole(tag, 'Host nation'));
+  addRole(worldBankTag, 'World Bank');
+  addRole(ghostTag, 'Ghost country');
+  for (const tag of ghostlandTags) {
+    if (!roles[tag]) addRole(tag, 'Ghostland utility');
+  }
+
+  const relevantGlobalFlags = globalFlags
+    .filter(flag => flag in PUIR_GLOBAL_FLAG_NOTES)
+    .map(flag => ({ name: flag, note: PUIR_GLOBAL_FLAG_NOTES[flag] }));
+
+  const injectionRows = [];
+  for (const [tag, entry] of entryByTag) {
+    const factories = entry.production?.factories;
+    if (!factories) continue;
+    const count = num(factories.injectionCount);
+    const money = num(factories.injectedMoney);
+    if (count > 0 || money > 0) injectionRows.push({ tag, count, money });
+  }
+  injectionRows.sort((a, b) => b.money - a.money || b.count - a.count || order.compare(a.tag, b.tag));
+  const injections = {
+    count: injectionRows.reduce((sum, row) => sum + row.count, 0),
+    money: injectionRows.reduce((sum, row) => sum + row.money, 0),
+    byTag: injectionRows
+  };
+
+  const counts = {
+    hostNation: hostNationTags.length,
+    ghostland: ghostlandTags.length,
+    worldBankOff: worldBankOffTags.length,
+    showingHostDecisions: hostDecisionTags.length,
+    denyGrant: denyGrantTags.length,
+    newWorldNation: newWorldNationTags.length,
+    northAmericanImmigrantNation: northTags.length,
+    southAmericanImmigrantNation: southTags.length,
+    showExDecisions: showExTags.length
+  };
+
+  const assumptions = [];
+  if (worldBank || worldBankFactoryTotal > 0) {
+    assumptions.push('PUIR replaces gold with a World Bank that pumps money into the economy by buying excess RGO goods; its world_bank_factory buildings produce precious_metal.');
+  }
+  if (worldBank) {
+    assumptions.push(`Liechtenstein (${worldBank.tag}) is PUIR's World Bank tag, holding ${fmtQty(worldBank.factories)} world_bank_factory building${worldBank.factories === 1 ? '' : 's'} and carrying ghostland/world_bank_off flags.`);
+  }
+  if (ghostCountry) {
+    assumptions.push(`Ghost Country (${ghostCountry.tag}) is PUIR's ghostland utility tag, used for host and event scaffolding rather than normal Great Power play.`);
+  }
+  if (hostNation || globalFlags.includes('host_nation_picked') || globalFlags.includes('host_flag_tagmove')) {
+    assumptions.push(`The Host Nation${hostNation ? ` (${hostNation.tag})` : ''} carries the host_nation flag and PUIR host decisions; Give Host Money adds £2,147,483 to LCT's treasury per click to keep the World Bank afloat.`);
+  }
+  if (globalFlags.includes('day_one_grants')) {
+    assumptions.push('Day-one grants fired (day_one_grants): +£100,000 to great powers and +£50,000 to other countries.');
+  }
+  if (denyGrantTags.length || globalFlags.includes('day_one_grants')) {
+    const optOut = denyGrantTags.length
+      ? ` Opted-out tags (deny_grant): ${denyGrantTags.slice(0, 8).join(', ')}${denyGrantTags.length > 8 ? '…' : ''}.`
+      : '';
+    assumptions.push(`Player grants use a 7-day cooldown (requested_grant modifier).${optOut}`);
+  }
+  if (newWorldNationTags.length || northTags.length || southTags.length) {
+    assumptions.push('PUIR immigration rotates monthly between North and South America (the USA receives in both periods); immigrant nations carry new_world_nation and regional immigrant flags.');
+  }
+  if (injections.count > 0) {
+    assumptions.push(`Factory funding injections: ${fmtQty(injections.count)} factories across ${fmtQty(injections.byTag.length)} tags have remaining injected_money (${fmtMoney(injections.money)} scheduled over injected_days); the game pays remaining money / remaining days each day.`);
+  }
+
+  const summaryParts = [];
+  if (hostNation) summaryParts.push(`Host ${hostNation.tag}`);
+  if (worldBank) summaryParts.push(`World Bank ${worldBank.tag}`);
+  if (ghostCountry) summaryParts.push(`Ghost ${ghostCountry.tag}`);
+  if (injections.count > 0) summaryParts.push(`${fmtQty(injections.count)} injection${injections.count === 1 ? '' : 's'}`);
+
+  const result = {
+    detected: true,
+    summary: summaryParts.join(' · ') || 'PUIR markers detected',
+    globalFlags,
+    relevantGlobalFlags,
+    hostNation,
+    worldBank,
+    ghostCountry,
+    utilityTags,
+    roles,
+    injections,
+    counts,
+    assumptions
+  };
+  if (cacheKey) PUIR_CACHE.set(cacheKey, result);
+  return result;
 }
 
 export function economyTags(economy, fallbackPlayer = '') {
@@ -604,7 +861,7 @@ export function economyForStore(store) {
   const pick = key => entry
     ? (entry[key] ?? null)
     : useLegacy ? (economy[key] ?? null) : null;
-  return {
+  const view = {
     ...economy,
     selectedTag: tag,
     isPlayer: !tag || tag === player,
@@ -614,6 +871,11 @@ export function economyForStore(store) {
     production: pick('production'),
     pops: pick('pops')
   };
+  if (store?.puirMode) {
+    const puir = puirAnalysis(economy);
+    if (puir.detected && puir.utilityTags.length) view.rankingExcludeTags = puir.utilityTags;
+  }
+  return view;
 }
 
 const rankingCache = new WeakMap();
@@ -630,17 +892,28 @@ export function rankingEntries(economy) {
   const countries = economy?.countries && typeof economy.countries === 'object' ? economy.countries : null;
   const rawKeys = countries ? Object.keys(countries) : [];
   const cacheKey = rawKeys.length && countries ? countries : economy;
-  if (cacheKey && rankingCache.has(cacheKey)) return rankingCache.get(cacheKey);
+  const excludeRaw = economy?.rankingExcludeTags;
+  const excludeList = Array.isArray(excludeRaw)
+    ? excludeRaw
+    : excludeRaw instanceof Set ? Array.from(excludeRaw) : [];
+  const excludeKey = excludeList.length ? excludeList.slice().sort().join(',') : '';
+  if (cacheKey) {
+    const bucket = rankingCache.get(cacheKey);
+    if (bucket && bucket.has(excludeKey)) return bucket.get(excludeKey);
+  }
+  const excluded = new Set(excludeList);
 
   let pairs;
   if (rawKeys.length) {
     pairs = rawKeys
       .slice()
       .sort((a, b) => order.compare(a, b))
+      .filter(tag => !excluded.has(tag))
       .map(tag => [tag, countries[tag]]);
   } else {
     const player = text(economy?.player) || text(economy?.country?.tag) || '—';
-    pairs = player !== '—' || economy?.country || economy?.production || economy?.pops
+    const skip = player !== '—' && excluded.has(player);
+    pairs = !skip && (player !== '—' || economy?.country || economy?.production || economy?.pops)
       ? [[player, { tag: player, country: economy?.country ?? null, production: economy?.production ?? null, pops: economy?.pops ?? null }]]
       : [];
   }
@@ -720,7 +993,14 @@ export function rankingEntries(economy) {
     }
   }
 
-  if (cacheKey) rankingCache.set(cacheKey, entries);
+  if (cacheKey) {
+    let bucket = rankingCache.get(cacheKey);
+    if (!bucket) {
+      bucket = new Map();
+      rankingCache.set(cacheKey, bucket);
+    }
+    bucket.set(excludeKey, entries);
+  }
   return entries;
 }
 

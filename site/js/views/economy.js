@@ -6,6 +6,7 @@ import {
   ECONOMY_SECTIONS, economySection, economySortOptions, defaultEconomySort,
   economyForStore, economyTags,
   RANKING_CATEGORIES, formatRankingValue, rankingCategory, rankingEntries, rankingSummary, resolveRankingMetric,
+  puirAnalysis, PUIR_COUNTRY_FLAG_NOTES,
   focusLabel,
   fmtMoney, fmtPrice, fmtQty, fmtPct, fmtSignedPrice, fmtSignedPct
 } from '../economyModel.js';
@@ -363,10 +364,17 @@ function economyToolbar(store, api, section, economy) {
   );
 }
 
-function rankingControls(store, api, economy) {
+function rankingControls(store, api, economy, puir) {
   const metric = resolveRankingMetric(store.economySort);
   const category = rankingCategory(metric);
   const summary = rankingSummary(economy, metric);
+  const excludedNote = store.puirMode && puir?.detected && puir.utilityTags.length
+    ? h('span', {
+        class: 'econ-rank-puir muted',
+        id: 'econ-rank-puir-note',
+        text: `PUIR utility tags excluded: ${puir.utilityTags.join(', ')}.`
+      })
+    : null;
   return h('div', { class: 'econ-rank-controls', id: 'econ-rank-controls' },
     h('label', { class: 'field econ-rank-field' },
       h('span', { class: 'field-label', text: 'Ranking category' }),
@@ -381,7 +389,8 @@ function rankingControls(store, api, economy) {
     h('span', {
       class: 'econ-rank-desc muted',
       text: `${category.description} ${fmtQty(summary.rankedCount)} of ${fmtQty(summary.tagCount)} tags ranked.`
-    })
+    }),
+    excludedNote
   );
 }
 
@@ -647,6 +656,194 @@ function kpiCard(label, value, sub) {
   );
 }
 
+// ---------- PUIR support ----------
+
+function puirTagInfo(economy, tag, puir) {
+  const entry = tag && economy?.countries ? economy.countries[tag] : null;
+  const country = entry?.country ?? (tag && tag === economy?.selectedTag ? economy?.country : null);
+  const production = entry?.production ?? (tag && tag === economy?.selectedTag ? economy?.production : null);
+  const factories = production?.factories ?? null;
+  const flags = Array.isArray(country?.flags) ? country.flags : [];
+  const knownFlags = flags
+    .filter(flag => flag in PUIR_COUNTRY_FLAG_NOTES)
+    .map(flag => ({ name: flag, note: PUIR_COUNTRY_FLAG_NOTES[flag] }));
+  return {
+    tag: tag ? String(tag) : '',
+    role: puir?.roles?.[tag] || '',
+    flags,
+    knownFlags,
+    injectionCount: Number(factories?.injectionCount) || 0,
+    injectedMoney: Number(factories?.injectedMoney) || 0
+  };
+}
+
+function puirOptionLabel(tag, playerTag, puir) {
+  const parts = [tag];
+  if (tag === playerTag) parts.push('Player');
+  const role = puir?.roles?.[tag];
+  if (role) parts.push(role);
+  return parts.join(' · ');
+}
+
+function puirToggleRow(store, api, puir) {
+  const hint = store.puirMode && !puir.detected
+    ? 'No PUIR markers detected in this save.'
+    : puir.detected
+      ? `PUIR detected · ${puir.summary}`
+      : 'Show PUIR tags, flags and factory injections when available.';
+  return h('div', { class: 'econ-puir-row', id: 'econ-puir-row' },
+    h('label', { class: 'econ-puir-toggle' },
+      h('input', {
+        id: 'econ-puir',
+        type: 'checkbox',
+        'data-fk': 'econ-puir',
+        checked: !!store.puirMode,
+        onchange: event => api.change({ puirMode: event.target.checked })
+      }),
+      h('span', { text: 'PUIR mod support' })
+    ),
+    h('span', { class: 'econ-puir-sub muted', text: hint })
+  );
+}
+
+function puirTagNote(store, economy, puir) {
+  if (!store.puirMode || !puir.detected) return null;
+  const tag = economy.selectedTag || economy.tag || economy.player || '';
+  const info = puirTagInfo(economy, tag, puir);
+  const children = [];
+  if (info.role) children.push(h('span', { class: 'econ-puir-role', text: `PUIR role: ${info.role}` }));
+  if (info.knownFlags.length) {
+    children.push(h('span', { class: 'econ-puir-tag-flags' },
+      h('span', { class: 'field-label', text: 'PUIR flags ' }),
+      info.knownFlags.map(item => h('span', { class: 'econ-puir-flag', title: item.note, text: item.name }))
+    ));
+  }
+  if (info.injectionCount > 0 || info.injectedMoney > 0) {
+    children.push(h('span', {
+      text: `Factory injections ${fmtQty(info.injectionCount)} active · ${fmtMoney(info.injectedMoney)} scheduled`
+    }));
+  }
+  if (!children.length) return null;
+  return h('div', { class: 'econ-puir-tag-note', id: 'econ-puir-tag-note' }, children);
+}
+
+function puirCard(store, economy, puir) {
+  if (!store.puirMode) return null;
+  if (!puir.detected) {
+    return h('section', { class: 'econ-section econ-puir-section', id: 'econ-puir-note' },
+      h('h3', { class: 'eyebrow', text: 'PUIR mod support' }),
+      h('p', { class: 'muted economy-note', text: 'PUIR mod support is on, but no PUIR tags or flags were detected in this save.' })
+    );
+  }
+  const cards = [];
+  if (puir.hostNation) {
+    cards.push(kpiCard('Host nation', puir.hostNation.tag, 'host_nation flag · host decisions'));
+  }
+  if (puir.worldBank) {
+    const bank = puir.worldBank;
+    cards.push(kpiCard('World Bank', bank.label ? `${bank.tag} · ${bank.label}` : bank.tag,
+      `${fmtQty(bank.factories)} world_bank_factory${bank.money != null ? ` · ${fmtMoney(bank.money)} treasury` : ''}`));
+  }
+  if (puir.ghostCountry) {
+    cards.push(kpiCard('Ghost Country', puir.ghostCountry.tag, 'ghostland utility tag'));
+  }
+  cards.push(kpiCard('Factory injections', `${fmtQty(puir.injections.count)} active`,
+    `${fmtMoney(puir.injections.money)} scheduled · ${fmtQty(puir.injections.byTag.length)} tags`));
+  if (puir.globalFlags.includes('day_one_grants')) {
+    cards.push(kpiCard('Day-one grants', 'Fired', 'day_one_grants'));
+  }
+  if (puir.counts.newWorldNation || puir.counts.northAmericanImmigrantNation || puir.counts.southAmericanImmigrantNation) {
+    cards.push(kpiCard('Immigrant nations', fmtQty(puir.counts.newWorldNation), 'new_world_nation flags'));
+  }
+
+  const roleTags = Object.keys(puir.roles).sort((a, b) => {
+    const rank = role => role.includes('World Bank') ? 0 : role.includes('Ghost country') ? 1 : role.includes('Host nation') ? 2 : 9;
+    return rank(puir.roles[a]) - rank(puir.roles[b]) || a.localeCompare(b);
+  });
+  const tagRows = roleTags.map(tag => {
+    const info = puirTagInfo(economy, tag, puir);
+    const extras = [];
+    if (tag === puir.worldBank?.tag) extras.push(`${fmtQty(puir.worldBank.factories)} world_bank_factory`);
+    if (info.injectionCount > 0) extras.push(`${fmtQty(info.injectionCount)} injection${info.injectionCount === 1 ? '' : 's'}`);
+    return h('div', { class: 'econ-puir-tag-row', role: 'listitem', 'data-puir-tag': tag },
+      h('span', { class: 'econ-puir-tag-name', text: tag }),
+      h('span', { class: 'econ-puir-tag-role', text: info.role || '—' }),
+      h('span', { class: 'econ-puir-tag-flags-text', text: info.flags.length ? info.flags.join(', ') : '—' }),
+      extras.length ? h('span', { class: 'econ-puir-tag-extra', text: extras.join(' · ') }) : null
+    );
+  });
+
+  const flagCounts = [
+    ['host_nation', puir.counts.hostNation],
+    ['ghostland', puir.counts.ghostland],
+    ['world_bank_off', puir.counts.worldBankOff],
+    ['showing_host_decisions', puir.counts.showingHostDecisions],
+    ['deny_grant', puir.counts.denyGrant],
+    ['new_world_nation', puir.counts.newWorldNation],
+    ['north_american_immigrant_nation', puir.counts.northAmericanImmigrantNation],
+    ['south_american_immigrant_nation', puir.counts.southAmericanImmigrantNation],
+    ['show_ex_decisions', puir.counts.showExDecisions]
+  ].filter(([, count]) => count > 0);
+
+  const globalFlags = puir.relevantGlobalFlags.length
+    ? h('div', { class: 'econ-puir-global-flags' },
+        h('h4', { class: 'econ-subhead', text: 'PUIR global flags' }),
+        h('ul', { class: 'econ-puir-flag-notes' },
+          puir.relevantGlobalFlags.map(item => h('li', null,
+            h('code', { text: item.name }),
+            ' — ',
+            item.note
+          ))
+        )
+      )
+    : null;
+
+  const injectionRows = puir.injections.byTag.slice(0, 10).map(item => h('div', {
+    class: 'econ-puir-inj-row',
+    role: 'listitem'
+  },
+    h('b', { text: item.tag }),
+    h('span', { text: `${fmtQty(item.count)} active · ${fmtMoney(item.money)}` })
+  ));
+
+  return h('section', {
+    class: 'econ-section econ-puir-section econ-puir-card',
+    id: 'econ-puir-card',
+    'aria-label': 'PUIR mod analysis'
+  },
+    h('div', { class: 'econ-puir-head' },
+      h('h3', { class: 'eyebrow', text: 'PUIR mod analysis' }),
+      h('span', { class: 'econ-puir-badge', text: 'PUIR detected' })
+    ),
+    h('div', { class: 'econ-cards', role: 'list', 'aria-label': 'PUIR summary' }, cards),
+    tagRows.length ? h('div', { class: 'econ-puir-tag-list', role: 'list', 'aria-label': 'PUIR tags' }, tagRows) : null,
+    flagCounts.length ? h('div', { class: 'econ-puir-flags-wrap' },
+      h('h4', { class: 'econ-subhead', text: 'PUIR flags detected' }),
+      h('div', { class: 'econ-puir-flags', role: 'list', 'aria-label': 'PUIR flag counts' },
+        flagCounts.map(([flag, count]) => h('span', {
+          class: 'econ-puir-flag',
+          role: 'listitem',
+          title: PUIR_COUNTRY_FLAG_NOTES[flag] || flag,
+          text: `${flag} ×${fmtQty(count)}`
+        }))
+      )
+    ) : null,
+    globalFlags,
+    puir.injections.byTag.length ? h('div', { class: 'econ-puir-injections' },
+      h('h4', {
+        class: 'econ-subhead',
+        text: `Factory funding injections · ${fmtQty(puir.injections.count)} active · ${fmtMoney(puir.injections.money)} scheduled`
+      }),
+      h('div', { class: 'econ-puir-inj-list', role: 'list', 'aria-label': 'Factory injections by tag' }, injectionRows),
+      puir.injections.byTag.length > 10
+        ? h('p', { class: 'econ-detail-line muted', text: `+${fmtQty(puir.injections.byTag.length - 10)} more tags` })
+        : null
+    ) : null,
+    puir.assumptions.length ? h('ul', { class: 'econ-puir-notes' },
+      puir.assumptions.map(line => h('li', { text: line }))) : null
+  );
+}
+
 function observatorySlot(section) {
   return h('div', {
     class: 'econ-observatory-slot',
@@ -660,7 +857,7 @@ function observatorySlot(section) {
   );
 }
 
-function overviewDashboard(economy) {
+function overviewDashboard(economy, store, puir) {
   const { country, pops, production, market } = economy;
   const cards = h('div', { class: 'econ-cards', id: 'econ-cards', role: 'list', 'aria-label': 'Economy summary' },
     kpiCard('Treasury', country ? fmtMoney(country.money) : '—',
@@ -676,7 +873,10 @@ function overviewDashboard(economy) {
     kpiCard('Factory output', production ? fmtMoney(production.factories.totalIncome) : '—',
       production ? `${fmtQty(production.factories.count)} factories · ${fmtQty(production.factories.totalWorkers)} workers` : 'No factory data')
   );
-  const wrap = h('div', { class: 'econ-overview' }, cards);
+  const wrap = h('div', { class: 'econ-overview' });
+  const puirSection = puirCard(store, economy, puir);
+  if (puirSection) wrap.append(puirSection);
+  wrap.append(cards);
   const rankings = rankingsPreview(economy);
   if (rankings) wrap.append(rankings);
   const budget = budgetSection(country);
@@ -741,6 +941,7 @@ export function renderEconomyDashboard(store, api) {
   const tags = economyTags(economy, store.model?.player);
   const playerTag = economy.player || store.model?.player || '';
   const selectedTag = tags.includes(economy.selectedTag) ? economy.selectedTag : (tags[0] || '');
+  const puir = puirAnalysis(economy);
   if (section !== 'rankings') {
     inner.append(h('div', { class: 'econ-tag-row' },
       h('label', { class: 'field econ-tag-field' },
@@ -753,12 +954,17 @@ export function renderEconomyDashboard(store, api) {
           onchange: event => api.change({ economyTag: event.target.value })
         }, tags.map(tag => h('option', {
           value: tag,
-          text: tag === playerTag ? `${tag} · Player` : tag
+          text: puirOptionLabel(tag, playerTag, store.puirMode ? puir : null)
         })))
       )
     ));
   } else {
-    inner.append(rankingControls(store, api, economy));
+    inner.append(rankingControls(store, api, economy, puir));
+  }
+  inner.append(puirToggleRow(store, api, puir));
+  if (section !== 'rankings') {
+    const tagNote = puirTagNote(store, economy, puir);
+    if (tagNote) inner.append(tagNote);
   }
 
   if (store.mode !== '2d' && (section === 'overview' || section === 'rankings' || availableRows(economy, section))) {
@@ -766,7 +972,7 @@ export function renderEconomyDashboard(store, api) {
   }
 
   if (section === 'overview') {
-    inner.append(overviewDashboard(economy));
+    inner.append(overviewDashboard(economy, store, puir));
     return inner;
   }
 
@@ -931,7 +1137,10 @@ function productionDossier(store, economy) {
         fact('Factory spending', fmtMoney(production.factories.totalSpending)),
         fact('Factory workers', fmtQty(production.factories.totalWorkers)),
         fact('Artisan output', fmtMoney(production.artisans.productionIncome)),
-        fact('Artisan needs', fmtMoney(production.artisans.needsCost))
+        fact('Artisan needs', fmtMoney(production.artisans.needsCost)),
+        store.puirMode && (production.factories.injectionCount > 0 || production.factories.injectedMoney > 0)
+          ? fact('Factory injections', `${fmtQty(production.factories.injectionCount)} active · ${fmtMoney(production.factories.injectedMoney)} scheduled`)
+          : null
       )
     );
   }
@@ -1007,6 +1216,28 @@ function overviewDossier(store, economy) {
   const meta = market
     ? `Market update ${market.lastUpdate || 'Unknown'} · ${fmtQty(market.historyPoints)} history points`
     : 'No market data recorded';
+  const puir = store.puirMode ? puirAnalysis(economy) : null;
+  const puirFacts = [];
+  if (puir?.detected) {
+    const tag = economy.selectedTag || economy.tag || economy.player || '';
+    const info = puirTagInfo(economy, tag, puir);
+    puirFacts.push(fact('PUIR detected', puir.summary));
+    if (info.role) puirFacts.push(fact('PUIR role', info.role));
+    if (info.knownFlags.length) {
+      puirFacts.push(fact('PUIR flags', info.knownFlags.map(item => item.name).join(', '),
+        info.knownFlags.map(item => `${item.name}: ${item.note}`).join(' · ')));
+    }
+    if (info.flags.length > info.knownFlags.length) {
+      puirFacts.push(fact('Tag flags', info.flags.join(', ')));
+    }
+    if (info.injectionCount > 0 || info.injectedMoney > 0) {
+      puirFacts.push(fact('Factory injections',
+        `${fmtQty(info.injectionCount)} active · ${fmtMoney(info.injectedMoney)} scheduled`));
+    }
+    if (puir.worldBank && tag === puir.worldBank.tag && puir.worldBank.factories > 0) {
+      puirFacts.push(fact('World Bank factories', fmtQty(puir.worldBank.factories)));
+    }
+  }
   return h('div', { class: 'economy-dossier-body' },
     dossierHead('Economy overview', meta),
     h('dl', { class: 'facts econ-facts' },
@@ -1017,7 +1248,8 @@ function overviewDossier(store, economy) {
       fact('RGO income', production ? fmtMoney(production.rgo.totalIncome) : '—'),
       fact('Factory output', production ? fmtMoney(production.factories.totalIncome) : '—'),
       fact('Overall power', ranking.playerFormatted),
-      fact('World rank', ranking.playerRank ? `#${fmtQty(ranking.playerRank)} of ${fmtQty(ranking.rankedCount)}` : '—')
+      fact('World rank', ranking.playerRank ? `#${fmtQty(ranking.playerRank)} of ${fmtQty(ranking.rankedCount)}` : '—'),
+      ...puirFacts
     ),
     moversSection(economy)
   );
