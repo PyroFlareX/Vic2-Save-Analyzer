@@ -415,6 +415,45 @@ async function main() {
     assert.doesNotMatch(popsBodyText, /\bNaN\b/);
     assert.doesNotMatch(popsBodyText, /\bundefined\b/);
 
+    // Country tag selector: player is the default, switching updates pops rows, provinces and 3D chips.
+    await page.waitForSelector('#econ-tag');
+    assert.equal(await page.inputValue('#econ-tag'), 'JAP', 'player tag selected by default');
+    const tagOptions = await page.evaluate(() =>
+      [...document.querySelectorAll('#econ-tag option')].map(option => ({
+        value: option.value,
+        text: option.textContent,
+      })));
+    assert.deepEqual(tagOptions.map(option => option.value), ['JAP', 'ENG'], 'all country tags listed with player first');
+    assert.match(tagOptions[0].text, /JAP\s*·\s*Player/, 'player option label marks Player');
+    assert.doesNotMatch(tagOptions[1].text, /Player/, 'non-player option has no Player marker');
+    assert.equal(await page.locator('#econ-rows .econ-row').count(), 2, 'player pops rows before switching');
+    assert.match(await page.innerText('#econ-pops-summary'), /1,700/, 'player pops total before switching');
+
+    await page.selectOption('#econ-tag', 'ENG');
+    await page.waitForFunction(() =>
+      window.__vic2.store.economyTag === 'ENG' &&
+      document.querySelectorAll('#econ-rows .econ-row').length === 1);
+    assert.equal(await page.inputValue('#econ-tag'), 'ENG');
+    const engRowsText = await page.innerText('#econ-rows');
+    assert.match(engRowsText, /Farmers/);
+    assert.match(engRowsText, /999/);
+    assert.equal(await page.locator('#econ-rows .econ-row').count(), 1, 'foreign tag shows one pop class');
+    assert.match(await page.innerText('#econ-pops-summary'), /999/, 'foreign pops summary');
+    assert.match(await page.innerText('#economy-dashboard'), /Foreign/, 'foreign province listed');
+    assert.match(await page.innerText('#dossier-title'), /Population overview/, 'tag switch resets selected row');
+    await page.waitForFunction(() => /ENG/.test(document.querySelector('.econ-obs-stats')?.textContent || ''));
+
+    await page.selectOption('#econ-tag', 'JAP');
+    await page.waitForFunction(() =>
+      window.__vic2.store.economyTag === 'JAP' &&
+      document.querySelectorAll('#econ-rows .econ-row').length === 2);
+    assert.equal(await page.inputValue('#econ-tag'), 'JAP');
+    const japRowsText = await page.innerText('#econ-rows');
+    assert.match(japRowsText, /Farmers/);
+    assert.match(japRowsText, /Artisans/);
+    assert.match(await page.innerText('#econ-pops-summary'), /1,700/, 'player pops total restored');
+    assert.doesNotMatch(await page.innerText('#economy-dashboard'), /Foreign/, 'foreign province no longer shown');
+
     // Economy mobile width: no horizontal page scroll on each section.
     await page.setViewportSize({ width: 390, height: 844 });
     await page.click('#list-tab');

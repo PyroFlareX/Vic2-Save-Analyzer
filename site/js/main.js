@@ -7,7 +7,7 @@ const { body } = document;
 const canvas = $('canvas');
 const parser = window.Vic2Parser;
 const controls = ['#choose', '#sample', '#file-input'].map($);
-const defaults = { filter: 'all', query: '', hideEmpty: false, sort: 'recorded', warSort: 'recorded', reverse: false, warsReverse: false, battlesReverse: false, scale: 'sqrt', economyQuery: '', economySort: 'price', economyReverse: false };
+const defaults = { filter: 'all', query: '', hideEmpty: false, sort: 'recorded', warSort: 'recorded', reverse: false, warsReverse: false, battlesReverse: false, scale: 'sqrt', economyQuery: '', economySort: 'price', economyReverse: false, economyTag: '' };
 const store = { ...defaults, model: null, fileName: '', route: { view: 'load' }, selected: null, hover: null, rows: [], mode: '3d' };
 let stage, loading = false, ready = false, modeRequest = 0;
 let economy3d = null, economy3dModule = null, economy3dFailed = false, webgl2Available = null;
@@ -158,6 +158,10 @@ function change(patch) {
     if (store.route.view === 'economy') store.economyReverse = patch.reverse;
     else store[store.route.view === 'wars' ? 'warsReverse' : 'battlesReverse'] = patch.reverse;
   }
+  if ('economyTag' in patch) {
+    store.selected = null;
+    store.hover = null;
+  }
   store.rows = rowsFor(store);
   if (!store.rows.some(row => row.i === store.selected)) store.selected = null;
   store.hover = null;
@@ -227,6 +231,7 @@ function renderRoute() {
   else delete body.dataset.economySection;
   store.route = route;
   if (route.view === 'economy') {
+    if (old.view !== 'economy') store.economyTag = store.model?.player || '';
     if (old.view !== 'economy' || old.section !== route.section) {
       store.selected = null;
       store.economyQuery = '';

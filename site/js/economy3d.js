@@ -4,7 +4,7 @@
 // contents when the section or visible row set changes.
 
 import * as THREE from '../vendor/three.bundle.min.js';
-import { fmtMoney, fmtPrice, fmtQty, fmtPct } from './economyModel.js';
+import { economyForStore, fmtMoney, fmtPrice, fmtQty, fmtPct } from './economyModel.js';
 
 const TAU = Math.PI * 2;
 const REDUCED_MOTION = typeof matchMedia === 'function' &&
@@ -299,6 +299,7 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
   let sceneKey = '';
   let lastSection = '';
   let lastEconomy = null;
+  let lastTag = '';
   let currentSelected = null;
   let currentHover = null;
   let needsRender = true;
@@ -1102,6 +1103,8 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
     } else if (section === 'pops' && economy.pops) {
       chips = [`${fmtQty(economy.pops.total)} people`, `Literacy ${fmtPct(economy.pops.literacy)}`, `${economy.pops.types.length} classes`];
     }
+    const selectedTag = economy.selectedTag || economy.tag || '';
+    if (selectedTag) chips = [selectedTag, ...chips];
     setChips(chips);
     const summary = chips.join(' · ');
     canvas.setAttribute('aria-label', `${titleText}. ${summary}. Interactive 3D visualization; drag to orbit, scroll to zoom.`);
@@ -1218,12 +1221,22 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
 
   function update(store) {
     if (disposed) return;
-    const economy = store?.model?.economy;
+    const raw = store?.model?.economy;
+    if (!raw?.available) {
+      disposeWorld();
+      sceneKey = '';
+      lastSection = '';
+      lastEconomy = null;
+      lastTag = '';
+      return;
+    }
+    const economy = economyForStore(store);
     if (!economy?.available) {
       disposeWorld();
       sceneKey = '';
       lastSection = '';
       lastEconomy = null;
+      lastTag = '';
       return;
     }
     resize();
@@ -1231,15 +1244,18 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
     const rows = section === 'overview' ? [] : (store.rows || []);
     const display = section === 'overview' ? [] : displayRows(rows, store.selected, MAX_ITEMS[section] || 10);
     const rowSig = display.map(row => `${row.i}:${row.kind}:${row.name}`).join('|');
-    const key = `${section}|${economy === lastEconomy ? 'e' : 'n'}|${rowSig}`;
+    const tag = economy.selectedTag || '';
+    const key = `${section}|${raw === lastEconomy ? 'e' : 'n'}|${tag}|${rowSig}`;
     if (key !== sceneKey) {
       const sectionChanged = section !== lastSection;
-      const modelChanged = economy !== lastEconomy;
+      const modelChanged = raw !== lastEconomy;
+      const tagChanged = tag !== lastTag;
       rebuild(economy, section, display);
       sceneKey = key;
-      if (sectionChanged || modelChanged) resetView(section);
+      if (sectionChanged || modelChanged || tagChanged) resetView(section);
       lastSection = section;
-      lastEconomy = economy;
+      lastEconomy = raw;
+      lastTag = tag;
     }
     applyEmphasis(store.selected, store.hover);
     updateMeta(economy, section, rows);

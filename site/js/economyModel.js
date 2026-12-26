@@ -478,6 +478,25 @@ function normalizePops(raw) {
   };
 }
 
+function normalizeCountries(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const countries = {};
+  const keys = Object.keys(source).sort((a, b) => order.compare(a, b));
+  for (const key of keys) {
+    const entry = source[key];
+    const item = entry && typeof entry === 'object' ? entry : {};
+    const tag = text(item.tag) || text(key);
+    if (!tag) continue;
+    countries[tag] = {
+      tag,
+      country: item.country && typeof item.country === 'object' ? normalizeCountry(item.country) : null,
+      production: item.production && typeof item.production === 'object' ? normalizeProduction(item.production) : null,
+      pops: item.pops && typeof item.pops === 'object' ? normalizePops(item.pops) : null
+    };
+  }
+  return countries;
+}
+
 export function buildEconomy(raw) {
   if (!raw || typeof raw !== 'object') {
     return { available: false, market: null, country: null, production: null, pops: null };
@@ -488,10 +507,66 @@ export function buildEconomy(raw) {
   }
   return {
     available: true,
+    player: text(raw.player),
     market: raw.market && typeof raw.market === 'object' ? normalizeMarket(raw.market) : null,
     country: raw.country && typeof raw.country === 'object' ? normalizeCountry(raw.country) : null,
     production: raw.production && typeof raw.production === 'object' ? normalizeProduction(raw.production) : null,
-    pops: raw.pops && typeof raw.pops === 'object' ? normalizePops(raw.pops) : null
+    pops: raw.pops && typeof raw.pops === 'object' ? normalizePops(raw.pops) : null,
+    countries: normalizeCountries(raw.countries)
+  };
+}
+
+export function economyTags(economy, fallbackPlayer = '') {
+  const player = text(economy?.player) || text(fallbackPlayer);
+  const tags = new Set();
+  if (player) tags.add(player);
+  const countries = economy?.countries && typeof economy.countries === 'object' ? economy.countries : {};
+  for (const tag of Object.keys(countries)) {
+    const value = text(tag);
+    if (value) tags.add(value);
+  }
+  const rest = Array.from(tags)
+    .filter(tag => tag !== player)
+    .sort((a, b) => order.compare(a, b));
+  return player ? [player, ...rest] : rest;
+}
+
+export function resolveEconomyTag(economy, requested, fallbackPlayer = '') {
+  const tags = economyTags(economy, fallbackPlayer);
+  const want = text(requested);
+  if (want && tags.includes(want)) return want;
+  if (want) {
+    const upper = want.toUpperCase();
+    if (tags.includes(upper)) return upper;
+  }
+  const player = text(economy?.player) || text(fallbackPlayer);
+  if (player && tags.includes(player)) return player;
+  return tags[0] || player || '';
+}
+
+export function economyForStore(store) {
+  const economy = store?.model?.economy;
+  if (!economy || typeof economy !== 'object') return null;
+  const fallbackPlayer = store?.model?.player || '';
+  const tag = resolveEconomyTag(economy, store?.economyTag, fallbackPlayer);
+  const player = text(economy.player) || text(fallbackPlayer);
+  const countries = economy.countries && typeof economy.countries === 'object' ? economy.countries : {};
+  const hasCountries = Object.keys(countries).length > 0;
+  const entry = hasCountries && tag && countries[tag] && typeof countries[tag] === 'object'
+    ? countries[tag]
+    : null;
+  const useLegacy = !hasCountries || (!entry && (!tag || tag === player));
+  const pick = key => entry
+    ? (entry[key] ?? null)
+    : useLegacy ? (economy[key] ?? null) : null;
+  return {
+    ...economy,
+    selectedTag: tag,
+    isPlayer: !tag || tag === player,
+    tag,
+    country: pick('country'),
+    production: pick('production'),
+    pops: pick('pops')
   };
 }
 
@@ -543,9 +618,10 @@ function searchText(row) {
 }
 
 export function economyRowsFor(store) {
-  const economy = store.model?.economy;
   const route = store.route || {};
-  if (!economy || !economy.available || route.view !== 'economy') return [];
+  if (route.view !== 'economy') return [];
+  const economy = economyForStore(store);
+  if (!economy || !economy.available) return [];
   const section = route.section || 'overview';
   if (section === 'overview') return [];
 

@@ -4,6 +4,7 @@
 import { h } from '../dom.js';
 import {
   ECONOMY_SECTIONS, economySection, economySortOptions, defaultEconomySort,
+  economyForStore, economyTags,
   focusLabel,
   fmtMoney, fmtPrice, fmtQty, fmtPct, fmtSignedPrice, fmtSignedPct
 } from '../economyModel.js';
@@ -275,7 +276,7 @@ function econRowButton(row, section, stopId, selected, hovered, api) {
   }, top, bottom);
 }
 
-function economyToolbar(store, api, section) {
+function economyToolbar(store, api, section, economy) {
   const options = economySortOptions(section);
   const current = options.some(option => option.value === store.economySort)
     ? store.economySort
@@ -314,7 +315,7 @@ function economyToolbar(store, api, section) {
   const count = h('span', {
     id: 'econ-count',
     class: 'ledger-count muted',
-    text: `${fmtQty(store.rows.length)} of ${fmtQty(sectionTotal(store.model.economy, section))}`
+    text: `${fmtQty(store.rows.length)} of ${fmtQty(sectionTotal(economy, section))}`
   });
   return h('div', { class: 'toolbar' },
     search,
@@ -595,7 +596,7 @@ function availableRows(economy, section) {
 }
 
 export function renderEconomyDashboard(store, api) {
-  const economy = store.model?.economy;
+  const economy = economyForStore(store) || store.model?.economy;
   const route = store.route || {};
   const section = route.section || 'overview';
   const inner = h('div', {
@@ -629,6 +630,25 @@ export function renderEconomyDashboard(store, api) {
     return inner;
   }
 
+  const tags = economyTags(economy, store.model?.player);
+  const playerTag = economy.player || store.model?.player || '';
+  const selectedTag = tags.includes(economy.selectedTag) ? economy.selectedTag : (tags[0] || '');
+  inner.append(h('div', { class: 'econ-tag-row' },
+    h('label', { class: 'field econ-tag-field' },
+      h('span', { class: 'field-label', text: 'Country tag' }),
+      h('select', {
+        id: 'econ-tag',
+        'data-fk': 'econ-tag',
+        'aria-label': 'Country tag',
+        value: selectedTag,
+        onchange: event => api.change({ economyTag: event.target.value })
+      }, tags.map(tag => h('option', {
+        value: tag,
+        text: tag === playerTag ? `${tag} · Player` : tag
+      })))
+    )
+  ));
+
   if (section === 'overview' || availableRows(economy, section)) {
     inner.append(observatorySlot(section));
   }
@@ -659,7 +679,7 @@ export function renderEconomyDashboard(store, api) {
     ));
   }
 
-  inner.append(economyToolbar(store, api, section));
+  inner.append(economyToolbar(store, api, section, economy));
 
   const rows = h('div', {
     id: 'econ-rows',
@@ -771,7 +791,7 @@ function priceDossier(store, economy) {
       fact('Demand', fmtQty(selected.demand)),
       fact('Sold', fmtQty(selected.sold)),
       fact('World sold', fmtQty(selected.worldSold)),
-      fact('Player balance', fmtQty(selected.playerBalance)),
+      economy.isPlayer ? fact('Player balance', fmtQty(selected.playerBalance)) : null,
       fact('History points', fmtQty(selected.history.length))
     ),
     marketGoodNote(economy.country, selected.good)
@@ -884,7 +904,7 @@ function overviewDossier(store, economy) {
 }
 
 export function renderEconomyDossier(store, api) {
-  const economy = store.model?.economy;
+  const economy = economyForStore(store) || store.model?.economy;
   const section = store.route?.section || 'overview';
   const inner = h('div', { class: 'panel-inner dossier-inner economy-dossier' });
   if (!economy || !economy.available) {

@@ -118,6 +118,32 @@ async function main() {
   assert.equal(exampleEcon.pops.total, 2290346, 'example population');
   assert.equal(exampleEcon.pops.types.length, 11, 'example pop classes');
   assert.equal(exampleEcon.production.factories.count, 36, 'example factory count');
+  assert.equal(exampleEcon.player, 'SWI', 'example economy player tag');
+  const exampleCountries = exampleEcon.countries;
+  const exampleTags = Object.keys(exampleCountries);
+  assert.equal(exampleTags.length, 309, 'example country count');
+  assert.deepEqual(exampleTags, exampleTags.slice().sort(), 'example country tags sorted');
+  const swiEntry = exampleCountries.SWI;
+  assert.equal(swiEntry.tag, 'SWI', 'SWI country entry tag');
+  assert.deepEqual(swiEntry.country, exampleEcon.country, 'SWI country entry matches legacy values');
+  assert.deepEqual(swiEntry.production, exampleEcon.production, 'SWI production entry matches legacy values');
+  assert.deepEqual(swiEntry.pops, exampleEcon.pops, 'SWI pops entry matches legacy values');
+  assert.ok(exampleCountries.ENG, 'ENG country entry exists');
+  assert.ok(exampleCountries.ENG.country, 'ENG has country block');
+  assert.ok(exampleCountries.ENG.production, 'ENG has production');
+  assert.ok(exampleCountries.ENG.pops, 'ENG has pops');
+  assert.ok(exampleCountries.ENG.pops.total > 0, 'ENG pops total > 0');
+  assert.ok(exampleCountries.ENG.production.factories.count > 0, 'ENG factories parsed');
+  for (const tag of ['ABU', 'REB']) {
+    const entry = exampleCountries[tag];
+    assert.ok(entry, `${tag} country entry exists`);
+    assert.equal(entry.tag, tag, `${tag} entry tag`);
+    assert.ok(entry.country, `${tag} has country block`);
+    assert.ok(entry.production, `${tag} has production`);
+    assert.equal(entry.pops, null, `${tag} has no owned provinces`);
+    assert.equal(entry.production.rgo.byGood.length, 0, `${tag} has no rgo`);
+    assert.equal(entry.production.factories.count, 0, `${tag} has no state factories`);
+  }
 
   // Economy fixture: market, player country budget/trade/focus/state, pops and production.
   const economyBytes = fs.readFileSync(path.join(root, 'site', 'economy-sample.v2'));
@@ -268,6 +294,25 @@ async function main() {
   eqNum(production.artisans.population, 200, 'artisan population');
   near(production.artisans.productionIncome, 90, 'artisan production income');
   near(production.artisans.needsCost, 40, 'artisan needs cost');
+
+  assert.equal(econ.player, 'JAP', 'economy reports player tag');
+  assert.ok(econ.countries && typeof econ.countries === 'object', 'economy countries present');
+  assert.deepEqual(Object.keys(econ.countries), ['ENG', 'JAP'], 'country tags include player and province-only owners, sorted');
+  const japEntry = econ.countries.JAP;
+  assert.equal(japEntry.tag, 'JAP', 'JAP country entry tag');
+  assert.deepEqual(japEntry.country, econ.country, 'JAP country entry matches legacy player fields');
+  assert.deepEqual(japEntry.production, econ.production, 'JAP production entry matches legacy player fields');
+  assert.deepEqual(japEntry.pops, econ.pops, 'JAP pops entry matches legacy player fields');
+  const engEntry = econ.countries.ENG;
+  assert.equal(engEntry.tag, 'ENG', 'ENG country entry tag');
+  assert.equal(engEntry.country, null, 'ENG has no top-level country block');
+  assert.ok(engEntry.pops, 'ENG province-only owner has pops');
+  eqNum(engEntry.pops.total, 999, 'ENG pops total');
+  assert.equal(engEntry.pops.types.length, 1, 'ENG pop classes');
+  assert.deepEqual(engEntry.pops.provinces.map(p => p.name), ['Foreign'], 'ENG province name');
+  assert.ok(engEntry.production, 'ENG production exists without country block');
+  eqNum(engEntry.production.factories.count, 0, 'ENG production factories empty');
+  assert.deepEqual(engEntry.production.rgo.byGood, [], 'ENG production rgo empty');
 
   const economyText = fs.readFileSync(path.join(root, 'site', 'economy-sample.v2'), 'utf8');
   const economyFromText = P.parseSave(economyText);

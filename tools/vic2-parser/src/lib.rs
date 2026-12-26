@@ -752,228 +752,309 @@ fn eco_scan_block_end(b: &[u8], open: usize) -> Option<usize> {
     None
 }
 
-fn eco_skip_quoted(b: &[u8], mut i: usize) -> usize {
-    let n = b.len();
-    if i >= n || b[i] != b'"' {
-        return i;
-    }
-    i += 1;
-    while i < n {
-        if b[i] == b'\\' {
-            i += 2;
-            continue;
-        }
-        if b[i] == b'"' {
-            return i + 1;
-        }
-        i += 1;
-    }
-    n
+#[derive(Copy, Clone)]
+enum EcoVal<'a> {
+    Str { raw: &'a str, quoted: bool },
+    Block(&'a str),
 }
 
-fn eco_read_quoted(text: &str, b: &[u8], i: &mut usize) -> String {
-    let n = b.len();
-    let mut out = String::new();
-    if *i < n && b[*i] == b'"' {
-        *i += 1;
+struct EcoField<'a> {
+    key: Option<&'a str>,
+    val: EcoVal<'a>,
+}
+
+/// Zero-allocation walker over the direct entries of a save block content.
+/// Mirrors `parse_entries` entry semantics while skipping nested blocks.
+struct EcoFieldIter<'a> {
+    text: &'a str,
+    b: &'a [u8],
+    i: usize,
+}
+
+impl<'a> EcoFieldIter<'a> {
+    fn new(content: &'a str) -> Self {
+        Self {
+            text: content,
+            b: content.as_bytes(),
+            i: 0,
+        }
     }
-    while *i < n {
-        let c = b[*i];
-        if c == b'\\' && *i + 1 < n {
-            let next = b[*i + 1];
-            match next {
+
+    fn next(&mut self) -> Option<EcoField<'a>> {
+        let n = self.b.len();
+        loop {
+            eco_skip_ws_comments(self.b, &mut self.i);
+            if self.i >= n {
+                return None;
+            }
+            let c = self.b[self.i];
+            if c == b'{' {
+                let open = self.i;
+                let close = match eco_scan_block_end(self.b, open) {
+                    Some(cl) => cl,
+                    None => {
+                        self.i = n;
+                        return None;
+                    }
+                };
+                let inner = &self.text[open + 1..close];
+                self.i = close + 1;
+                return Some(EcoField {
+                    key: None,
+                    val: EcoVal::Block(inner),
+                });
+            }
+            if c == b'}' {
+                self.i += 1;
+                continue;
+            }
+            let key_slice: &'a str;
+            if c == b'"' {
+                self.i += 1;
+                let start = self.i;
+                while self.i < n {
+                    let ch = self.b[self.i];
+                    if ch == b'\\' {
+                        self.i = (self.i + 2).min(n);
+                        continue;
+                    }
+                    if ch == b'"' {
+                        break;
+                    }
+                    self.i += 1;
+                }
+                let end = self.i.min(n);
+                key_slice = &self.text[start..end];
+                if self.i < n && self.b[self.i] == b'"' {
+                    self.i += 1;
+                }
+                if key_slice.is_empty() {
+                    if self.i < n {
+                        self.i += 1;
+                    }
+                    continue;
+                }
+            } else {
+                let start = self.i;
+                while self.i < n {
+                    let ch = self.b[self.i];
+                    if eco_is_ws(ch)
+                        || ch == b'{'
+                        || ch == b'}'
+                        || ch == b'='
+                        || ch == b'#'
+                        || ch == b'"'
+                    {
+                        break;
+                    }
+                    self.i += 1;
+                }
+                if self.i == start {
+                    self.i += 1;
+                    continue;
+                }
+                key_slice = &self.text[start..self.i];
+            }
+            eco_skip_ws_comments(self.b, &mut self.i);
+            if self.i < n && self.b[self.i] == b'=' {
+                self.i += 1;
+                eco_skip_ws_comments(self.b, &mut self.i);
+                if self.i >= n {
+                    return Some(EcoField {
+                        key: Some(key_slice),
+                        val: EcoVal::Str {
+                            raw: "",
+                            quoted: false,
+                        },
+                    });
+                }
+                let vc = self.b[self.i];
+                if vc == b'{' {
+                    let open = self.i;
+                    let close = match eco_scan_block_end(self.b, open) {
+                        Some(cl) => cl,
+                        None => {
+                            self.i = n;
+                            return None;
+                        }
+                    };
+                    let inner = &self.text[open + 1..close];
+                    self.i = close + 1;
+                    return Some(EcoField {
+                        key: Some(key_slice),
+                        val: EcoVal::Block(inner),
+                    });
+                }
+                if vc == b'"' {
+                    self.i += 1;
+                    let start = self.i;
+                    while self.i < n {
+                        let ch = self.b[self.i];
+                        if ch == b'\\' {
+                            self.i = (self.i + 2).min(n);
+                            continue;
+                        }
+                        if ch == b'"' {
+                            break;
+                        }
+                        self.i += 1;
+                    }
+                    let end = self.i.min(n);
+                    let raw = &self.text[start..end];
+                    if self.i < n && self.b[self.i] == b'"' {
+                        self.i += 1;
+                    }
+                    return Some(EcoField {
+                        key: Some(key_slice),
+                        val: EcoVal::Str { raw, quoted: true },
+                    });
+                }
+                let start = self.i;
+                while self.i < n {
+                    let ch = self.b[self.i];
+                    if eco_is_ws(ch)
+                        || ch == b'{'
+                        || ch == b'}'
+                        || ch == b'='
+                        || ch == b'#'
+                        || ch == b'"'
+                    {
+                        break;
+                    }
+                    self.i += 1;
+                }
+                let raw = &self.text[start..self.i];
+                return Some(EcoField {
+                    key: Some(key_slice),
+                    val: EcoVal::Str {
+                        raw,
+                        quoted: false,
+                    },
+                });
+            }
+            return Some(EcoField {
+                key: None,
+                val: EcoVal::Str {
+                    raw: key_slice,
+                    quoted: false,
+                },
+            });
+        }
+    }
+}
+
+fn eco_decode_quoted(raw: &str) -> String {
+    let b = raw.as_bytes();
+    let n = b.len();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0usize;
+    while i < n {
+        let c = b[i];
+        if c == b'\\' && i + 1 < n {
+            match b[i + 1] {
                 b'"' => {
                     out.push('"');
-                    *i += 2;
+                    i += 2;
                 }
                 b'\\' => {
                     out.push('\\');
-                    *i += 2;
+                    i += 2;
                 }
                 _ => {
                     out.push('\\');
-                    *i += 1;
+                    i += 1;
                 }
             }
             continue;
         }
-        if c == b'"' {
-            *i += 1;
-            break;
-        }
         let clen = utf8_char_len(c);
-        let end = (*i + clen).min(n);
-        out.push_str(&text[*i..end]);
-        *i = end;
+        let end = (i + clen).min(n);
+        out.push_str(&raw[i..end]);
+        i = end;
     }
     out
 }
 
-fn eco_read_key(text: &str, b: &[u8], i: &mut usize) -> Option<String> {
-    let n = b.len();
-    if *i >= n {
-        return None;
-    }
-    if b[*i] == b'"' {
-        return Some(eco_read_quoted(text, b, i));
-    }
-    let start = *i;
-    while *i < n {
-        let c = b[*i];
-        if eco_is_ws(c) || c == b'{' || c == b'}' || c == b'=' || c == b'#' || c == b'"' {
-            break;
-        }
-        *i += 1;
-    }
-    if *i == start {
-        None
+fn eco_val_str_owned(raw: &str, quoted: bool) -> String {
+    if quoted {
+        eco_decode_quoted(raw)
     } else {
-        Some(text[start..*i].to_string())
+        raw.to_string()
     }
 }
 
-fn eco_province_owner_matches(content: &str, player: &str) -> bool {
-    let b = content.as_bytes();
-    let n = b.len();
-    let mut i = 0usize;
-    while i < n {
-        eco_skip_ws_comments(b, &mut i);
-        if i >= n {
-            break;
-        }
-        if b[i] == b'{' {
-            match eco_scan_block_end(b, i) {
-                Some(close) => {
-                    i = close + 1;
-                    continue;
-                }
-                None => break,
-            }
-        }
-        let key = match eco_read_key(content, b, &mut i) {
-            Some(k) => k,
-            None => {
-                i += 1;
-                continue;
-            }
-        };
-        eco_skip_ws_comments(b, &mut i);
-        if i < n && b[i] == b'=' {
-            i += 1;
-            eco_skip_ws_comments(b, &mut i);
-            if i >= n {
-                break;
-            }
-            if b[i] == b'{' {
-                match eco_scan_block_end(b, i) {
-                    Some(close) => {
-                        i = close + 1;
-                    }
-                    None => break,
-                }
-            } else if b[i] == b'"' {
-                let val = eco_read_quoted(content, b, &mut i);
-                if key == "owner" {
-                    return val == player;
-                }
-            } else {
-                let start = i;
-                while i < n {
-                    let c = b[i];
-                    if eco_is_ws(c) || c == b'}' || c == b'#' {
-                        break;
-                    }
-                    i += 1;
-                }
-                if key == "owner" {
-                    return &content[start..i] == player;
-                }
+fn eco_direct_owner<'a>(content: &'a str) -> Option<&'a str> {
+    let mut it = EcoFieldIter::new(content);
+    while let Some(f) = it.next() {
+        if f.key == Some("owner") {
+            if let EcoVal::Str { raw, .. } = f.val {
+                return Some(raw);
             }
         }
     }
-    false
+    None
+}
+
+fn eco_is_country_tag(key: &str) -> bool {
+    let b = key.as_bytes();
+    if b.len() != 3 {
+        return false;
+    }
+    let mut has_alpha = false;
+    for &c in b {
+        if c.is_ascii_uppercase() {
+            has_alpha = true;
+        } else if !c.is_ascii_digit() {
+            return false;
+        }
+    }
+    has_alpha
 }
 
 struct EcoTopScan<'a> {
     worldmarket: Option<&'a str>,
-    country: Option<&'a str>,
     budget_balance: Option<&'a str>,
-    provinces: Vec<(String, &'a str)>,
+    player_country: Option<&'a str>,
+    country_blocks: Vec<(&'a str, &'a str)>,
+    provinces: Vec<(&'a str, &'a str, &'a str)>,
 }
 
 fn eco_scan_top<'a>(text: &'a str, player: &str) -> EcoTopScan<'a> {
-    let b = text.as_bytes();
-    let n = b.len();
-    let mut i = 0usize;
     let mut scan = EcoTopScan {
         worldmarket: None,
-        country: None,
         budget_balance: None,
+        player_country: None,
+        country_blocks: Vec::new(),
         provinces: Vec::new(),
     };
-    while i < n {
-        eco_skip_ws_comments(b, &mut i);
-        if i >= n {
-            break;
-        }
-        if b[i] == b'{' || b[i] == b'}' {
-            i += 1;
-            continue;
-        }
-        let key = match eco_read_key(text, b, &mut i) {
+    let mut it = EcoFieldIter::new(text);
+    while let Some(f) = it.next() {
+        let key = match f.key {
             Some(k) => k,
-            None => {
-                i += 1;
-                continue;
-            }
+            None => continue,
         };
-        eco_skip_ws_comments(b, &mut i);
-        if i >= n {
-            break;
-        }
-        if b[i] == b'=' {
-            i += 1;
-            eco_skip_ws_comments(b, &mut i);
-            if i >= n {
-                break;
+        let content = match f.val {
+            EcoVal::Block(c) => c,
+            EcoVal::Str { .. } => continue,
+        };
+        if key == "worldmarket" {
+            if scan.worldmarket.is_none() {
+                scan.worldmarket = Some(content);
             }
-            if b[i] == b'{' {
-                let open = i;
-                let close = match eco_scan_block_end(b, open) {
-                    Some(c) => c,
-                    None => break,
-                };
-                let content = &text[open + 1..close];
-                if key == "worldmarket" {
-                    if scan.worldmarket.is_none() {
-                        scan.worldmarket = Some(content);
-                    }
-                } else if key == "budget_balance" {
-                    if scan.budget_balance.is_none() {
-                        scan.budget_balance = Some(content);
-                    }
-                } else if !player.is_empty() && key == player {
-                    if scan.country.is_none() {
-                        scan.country = Some(content);
-                    }
-                } else if !player.is_empty()
-                    && !key.is_empty()
-                    && key.bytes().all(|c| c.is_ascii_digit())
-                {
-                    if eco_province_owner_matches(content, player) {
-                        scan.provinces.push((key, content));
-                    }
-                }
-                i = close + 1;
-            } else if b[i] == b'"' {
-                i = eco_skip_quoted(b, i);
-            } else {
-                while i < n {
-                    let c = b[i];
-                    if eco_is_ws(c) || c == b'}' || c == b'#' {
-                        break;
-                    }
-                    i += 1;
+        } else if key == "budget_balance" {
+            if scan.budget_balance.is_none() {
+                scan.budget_balance = Some(content);
+            }
+        }
+        if !player.is_empty() && key == player && scan.player_country.is_none() {
+            scan.player_country = Some(content);
+        }
+        if eco_is_country_tag(key) {
+            scan.country_blocks.push((key, content));
+        } else if !key.is_empty() && key.bytes().all(|c| c.is_ascii_digit()) {
+            if let Some(owner) = eco_direct_owner(content) {
+                if !owner.is_empty() && owner != "---" {
+                    scan.provinces.push((owner, key, content));
                 }
             }
         }
@@ -994,38 +1075,16 @@ fn eco_find_num(obj: &[Entry], key: &str) -> Option<f64> {
     None
 }
 
-fn eco_find_str_opt<'a>(obj: &'a [Entry], key: &str) -> Option<&'a str> {
-    for e in obj {
-        if e.key.as_deref() == Some(key) {
-            if let Value::Str(s) = &e.val {
-                return Some(s.as_str());
-            }
-        }
-    }
-    None
-}
-
-fn eco_find_bool(obj: &[Entry], key: &str) -> bool {
-    for e in obj {
-        if e.key.as_deref() == Some(key) {
-            if let Value::Str(s) = &e.val {
-                let t = s.trim();
-                return t.starts_with('y') || t.starts_with('Y');
-            }
-        }
-    }
-    false
-}
-
 fn eco_map_num(m: Option<&[Entry]>, key: &str) -> Option<f64> {
     m.and_then(|o| eco_find_num(o, key))
 }
 
-fn eco_collect_numbers(entries: &[Entry]) -> Vec<f64> {
+fn eco_collect_flat_numbers(content: &str) -> Vec<f64> {
     let mut out = Vec::new();
-    for e in entries {
-        if let Value::Str(s) = &e.val {
-            if let Some(n) = parse_num(s) {
+    let mut it = EcoFieldIter::new(content);
+    while let Some(f) = it.next() {
+        if let EcoVal::Str { raw, .. } = f.val {
+            if let Some(n) = parse_num(raw) {
                 out.push(n);
             }
         }
@@ -1033,13 +1092,206 @@ fn eco_collect_numbers(entries: &[Entry]) -> Vec<f64> {
     out
 }
 
-fn eco_parse_f64_block(content: Option<&str>) -> Vec<f64> {
+fn eco_collect_flat_numbers_opt(content: Option<&str>) -> Vec<f64> {
     match content {
-        Some(c) => {
-            let root = parse_entries(c);
-            eco_collect_numbers(&root)
-        }
+        Some(c) => eco_collect_flat_numbers(c),
         None => Vec::new(),
+    }
+}
+
+fn eco_iter_first_num(content: &str, key: &str) -> Option<f64> {
+    let mut it = EcoFieldIter::new(content);
+    while let Some(f) = it.next() {
+        if f.key == Some(key) {
+            if let EcoVal::Str { raw, .. } = f.val {
+                if let Some(n) = parse_num(raw) {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn eco_find_direct_str_opt(content: &str, key: &str) -> Option<String> {
+    let mut it = EcoFieldIter::new(content);
+    while let Some(f) = it.next() {
+        if f.key == Some(key) {
+            if let EcoVal::Str { raw, quoted } = f.val {
+                return Some(eco_val_str_owned(raw, quoted));
+            }
+        }
+    }
+    None
+}
+
+fn eco_parse_stockpile(content: &str) -> Vec<(String, f64)> {
+    let mut out: Vec<(String, f64)> = Vec::new();
+    let mut it = EcoFieldIter::new(content);
+    while let Some(f) = it.next() {
+        let key = match f.key {
+            Some(k) => k,
+            None => continue,
+        };
+        if let EcoVal::Str { raw, .. } = f.val {
+            if let Some(n) = parse_num(raw) {
+                out.push((key.to_string(), n));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+fn eco_parse_trade_item(item: &str) -> (f64, bool, bool) {
+    let mut limit: Option<f64> = None;
+    let mut buy: Option<bool> = None;
+    let mut automate: Option<bool> = None;
+    let mut it = EcoFieldIter::new(item);
+    while let Some(f) = it.next() {
+        let key = match f.key {
+            Some(k) => k,
+            None => continue,
+        };
+        match key {
+            "limit" => {
+                if limit.is_none() {
+                    if let EcoVal::Str { raw, .. } = f.val {
+                        if let Some(n) = parse_num(raw) {
+                            limit = Some(n);
+                        }
+                    }
+                }
+            }
+            "buy" => {
+                if buy.is_none() {
+                    if let EcoVal::Str { raw, .. } = f.val {
+                        let t = raw.trim();
+                        buy = Some(t.starts_with('y') || t.starts_with('Y'));
+                    }
+                }
+            }
+            "automate_trade" => {
+                if automate.is_none() {
+                    if let EcoVal::Str { raw, .. } = f.val {
+                        let t = raw.trim();
+                        automate = Some(t.starts_with('y') || t.starts_with('Y'));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (
+        limit.unwrap_or(0.0),
+        buy.unwrap_or(false),
+        automate.unwrap_or(false),
+    )
+}
+
+fn eco_parse_trade(content: &str) -> Vec<EcoTradeItem> {
+    let mut out: Vec<EcoTradeItem> = Vec::new();
+    let mut it = EcoFieldIter::new(content);
+    while let Some(f) = it.next() {
+        let good = match f.key {
+            Some(k) => k,
+            None => continue,
+        };
+        if let EcoVal::Block(item) = f.val {
+            let (limit, buy, automate) = eco_parse_trade_item(item);
+            if limit.abs() > 0.0 {
+                out.push(EcoTradeItem {
+                    good: good.to_string(),
+                    limit,
+                    buy,
+                    automate,
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| a.good.cmp(&b.good));
+    out
+}
+
+fn eco_parse_employees_fast(content: &str) -> f64 {
+    let mut total = 0.0;
+    let mut it = EcoFieldIter::new(content);
+    while let Some(f) = it.next() {
+        if f.key.is_none() {
+            if let EcoVal::Block(sub) = f.val {
+                if let Some(n) = eco_iter_first_num(sub, "count") {
+                    total += n;
+                }
+            }
+        }
+    }
+    total
+}
+
+fn eco_parse_employment_fast(content: &str) -> f64 {
+    let mut it = EcoFieldIter::new(content);
+    while let Some(f) = it.next() {
+        if f.key == Some("employees") {
+            if let EcoVal::Block(sub) = f.val {
+                return eco_parse_employees_fast(sub);
+            }
+            return 0.0;
+        }
+    }
+    0.0
+}
+
+struct EcoRgoParsed {
+    good: String,
+    income: f64,
+    workers: f64,
+}
+
+fn eco_parse_rgo_fast(content: &str) -> EcoRgoParsed {
+    let mut good: Option<String> = None;
+    let mut good_seen = false;
+    let mut income: Option<f64> = None;
+    let mut workers: Option<f64> = None;
+    let mut employment_seen = false;
+    let mut it = EcoFieldIter::new(content);
+    while let Some(f) = it.next() {
+        let key = match f.key {
+            Some(k) => k,
+            None => continue,
+        };
+        match key {
+            "goods_type" => {
+                if !good_seen {
+                    good_seen = true;
+                    if let EcoVal::Str { raw, quoted } = f.val {
+                        good = Some(eco_val_str_owned(raw, quoted));
+                    }
+                }
+            }
+            "last_income" => {
+                if income.is_none() {
+                    if let EcoVal::Str { raw, .. } = f.val {
+                        if let Some(n) = parse_num(raw) {
+                            income = Some(n);
+                        }
+                    }
+                }
+            }
+            "employment" => {
+                if !employment_seen {
+                    employment_seen = true;
+                    if let EcoVal::Block(emp) = f.val {
+                        workers = Some(eco_parse_employment_fast(emp));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    EcoRgoParsed {
+        good: good.unwrap_or_default(),
+        income: income.unwrap_or(0.0),
+        workers: workers.unwrap_or(0.0),
     }
 }
 
@@ -1206,26 +1458,162 @@ struct EcoCountry {
     factories: EcoFactories,
 }
 
-fn eco_employment_workers(obj: &[Entry]) -> f64 {
-    let mut total = 0.0;
-    let emp = match first(obj, "employment").and_then(Value::as_obj) {
-        Some(e) => e,
-        None => return 0.0,
-    };
-    let employees = match first(emp, "employees").and_then(Value::as_obj) {
-        Some(e) => e,
-        None => return 0.0,
-    };
-    for e in employees {
-        if e.key.is_none() {
-            if let Value::Obj(sub) = &e.val {
-                if let Some(n) = eco_find_num(sub, "count") {
-                    total += n;
+fn eco_add_building(content: &str, factories: &mut EcoFactories) {
+    let mut building: Option<String> = None;
+    let mut level: Option<f64> = None;
+    let mut income: Option<f64> = None;
+    let mut spending: Option<f64> = None;
+    let mut bmoney: Option<f64> = None;
+    let mut workers: Option<f64> = None;
+    let mut employment_seen = false;
+    let mut it = EcoFieldIter::new(content);
+    while let Some(f) = it.next() {
+        let key = match f.key {
+            Some(k) => k,
+            None => continue,
+        };
+        match key {
+            "building" => {
+                if building.is_none() {
+                    if let EcoVal::Str { raw, quoted } = f.val {
+                        building = Some(eco_val_str_owned(raw, quoted));
+                    }
                 }
+            }
+            "level" => {
+                if level.is_none() {
+                    if let EcoVal::Str { raw, .. } = f.val {
+                        if let Some(n) = parse_num(raw) {
+                            level = Some(n);
+                        }
+                    }
+                }
+            }
+            "last_income" => {
+                if income.is_none() {
+                    if let EcoVal::Str { raw, .. } = f.val {
+                        if let Some(n) = parse_num(raw) {
+                            income = Some(n);
+                        }
+                    }
+                }
+            }
+            "last_spending" => {
+                if spending.is_none() {
+                    if let EcoVal::Str { raw, .. } = f.val {
+                        if let Some(n) = parse_num(raw) {
+                            spending = Some(n);
+                        }
+                    }
+                }
+            }
+            "money" => {
+                if bmoney.is_none() {
+                    if let EcoVal::Str { raw, .. } = f.val {
+                        if let Some(n) = parse_num(raw) {
+                            bmoney = Some(n);
+                        }
+                    }
+                }
+            }
+            "employment" => {
+                if !employment_seen {
+                    employment_seen = true;
+                    if let EcoVal::Block(emp) = f.val {
+                        workers = Some(eco_parse_employment_fast(emp));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let building = match building {
+        Some(b) if !b.is_empty() => b,
+        _ => return,
+    };
+    let level = level.unwrap_or(0.0);
+    let income = income.unwrap_or(0.0);
+    let spending = spending.unwrap_or(0.0);
+    let bmoney = bmoney.unwrap_or(0.0);
+    let workers = workers.unwrap_or(0.0);
+    factories.count += 1.0;
+    factories.levels += level;
+    factories.total_income += income;
+    factories.total_spending += spending;
+    factories.total_money += bmoney;
+    factories.total_workers += workers;
+    if let Some(agg) = factories.by_type.iter_mut().find(|a| a.building == building) {
+        agg.count += 1.0;
+        agg.levels += level;
+        agg.income += income;
+        agg.spending += spending;
+        agg.money += bmoney;
+        agg.workers += workers;
+    } else {
+        factories.by_type.push(EcoFactoryAgg {
+            building,
+            count: 1.0,
+            levels: level,
+            income,
+            spending,
+            money: bmoney,
+            workers,
+        });
+    }
+}
+
+fn eco_parse_state_buildings_fast(sb: &str, factories: &mut EcoFactories) {
+    if eco_find_direct_str_opt(sb, "building").is_some() {
+        eco_add_building(sb, factories);
+        return;
+    }
+    let mut it = EcoFieldIter::new(sb);
+    while let Some(f) = it.next() {
+        if let EcoVal::Block(sub) = f.val {
+            if eco_find_direct_str_opt(sub, "building").is_some() {
+                eco_add_building(sub, factories);
             }
         }
     }
-    total
+}
+
+fn eco_parse_state_fast(content: &str, factories: &mut EcoFactories) -> (f64, f64) {
+    let mut savings: Option<f64> = None;
+    let mut interest: Option<f64> = None;
+    let mut it = EcoFieldIter::new(content);
+    while let Some(f) = it.next() {
+        let key = match f.key {
+            Some(k) => k,
+            None => continue,
+        };
+        match key {
+            "savings" => {
+                if savings.is_none() {
+                    if let EcoVal::Str { raw, .. } = f.val {
+                        if let Some(n) = parse_num(raw) {
+                            savings = Some(n);
+                        }
+                    }
+                }
+            }
+            "interest" => {
+                if interest.is_none() {
+                    if let EcoVal::Str { raw, .. } = f.val {
+                        if let Some(n) = parse_num(raw) {
+                            interest = Some(n);
+                        }
+                    }
+                }
+            }
+            "state_buildings" => {
+                if let EcoVal::Block(sb) = f.val {
+                    eco_parse_state_buildings_fast(sb, factories);
+                }
+            }
+            _ => {}
+        }
+    }
+    (savings.unwrap_or(0.0), interest.unwrap_or(0.0))
 }
 
 fn eco_collect_focus_strings(val: &Value, out: &mut Vec<String>) {
@@ -1266,166 +1654,186 @@ fn eco_collect_focus_strings(val: &Value, out: &mut Vec<String>) {
     }
 }
 
-fn eco_parse_country(content: &str, tag: &str, budget_history: Vec<f64>) -> EcoCountry {
-    let root = parse_entries(content);
-    let money = eco_find_num(&root, "money").unwrap_or(0.0);
-    let bank = first(&root, "bank").and_then(Value::as_obj);
-    let bank_money = eco_map_num(bank, "money").unwrap_or(0.0);
-    let bank_lent = eco_map_num(bank, "money_lent").unwrap_or(0.0);
-    let tax_base = eco_find_num(&root, "tax_base").unwrap_or(0.0);
-    let poor_tax = first(&root, "poor_tax")
-        .and_then(Value::as_obj)
-        .and_then(|o| eco_find_num(o, "current"))
-        .unwrap_or(0.0);
-    let middle_tax = first(&root, "middle_tax")
-        .and_then(Value::as_obj)
-        .and_then(|o| eco_find_num(o, "current"))
-        .unwrap_or(0.0);
-    let rich_tax = first(&root, "rich_tax")
-        .and_then(Value::as_obj)
-        .and_then(|o| eco_find_num(o, "current"))
-        .unwrap_or(0.0);
-    let tariffs = eco_find_num(&root, "tariffs").unwrap_or(0.0);
-    let max_tariff = eco_find_num(&root, "max_tariff").unwrap_or(0.0);
+fn eco_parse_country_fast(content: &str, tag: &str, budget_history: Vec<f64>) -> EcoCountry {
+    let mut money: Option<f64> = None;
+    let mut tax_base: Option<f64> = None;
+    let mut tariffs: Option<f64> = None;
+    let mut max_tariff: Option<f64> = None;
+    let mut bank_money: Option<f64> = None;
+    let mut bank_lent: Option<f64> = None;
+    let mut bank_seen = false;
+    let mut poor_tax: Option<f64> = None;
+    let mut middle_tax: Option<f64> = None;
+    let mut rich_tax: Option<f64> = None;
+    let mut poor_seen = false;
+    let mut middle_seen = false;
+    let mut rich_seen = false;
+    let mut incomes: Vec<f64> = Vec::new();
+    let mut expenses: Vec<f64> = Vec::new();
+    let mut incomes_seen = false;
+    let mut expenses_seen = false;
+    let mut stockpile: Vec<(String, f64)> = Vec::new();
+    let mut stockpile_seen = false;
+    let mut trade: Vec<EcoTradeItem> = Vec::new();
+    let mut trade_seen = false;
+    let mut national_focus: Vec<(String, f64)> = Vec::new();
+    let mut factories = eco_empty_factories();
+    let mut state_count = 0.0;
+    let mut state_savings = 0.0;
+    let mut state_interest = 0.0;
 
-    let incomes = first(&root, "incomes")
-        .and_then(Value::as_obj)
-        .map(eco_collect_numbers)
-        .unwrap_or_default();
-    let expenses = first(&root, "expenses")
-        .and_then(Value::as_obj)
-        .map(eco_collect_numbers)
-        .unwrap_or_default();
+    let mut it = EcoFieldIter::new(content);
+    while let Some(f) = it.next() {
+        let key = match f.key {
+            Some(k) => k,
+            None => continue,
+        };
+        match key {
+            "money" => {
+                if money.is_none() {
+                    if let EcoVal::Str { raw, .. } = f.val {
+                        if let Some(n) = parse_num(raw) {
+                            money = Some(n);
+                        }
+                    }
+                }
+            }
+            "tax_base" => {
+                if tax_base.is_none() {
+                    if let EcoVal::Str { raw, .. } = f.val {
+                        if let Some(n) = parse_num(raw) {
+                            tax_base = Some(n);
+                        }
+                    }
+                }
+            }
+            "tariffs" => {
+                if tariffs.is_none() {
+                    if let EcoVal::Str { raw, .. } = f.val {
+                        if let Some(n) = parse_num(raw) {
+                            tariffs = Some(n);
+                        }
+                    }
+                }
+            }
+            "max_tariff" => {
+                if max_tariff.is_none() {
+                    if let EcoVal::Str { raw, .. } = f.val {
+                        if let Some(n) = parse_num(raw) {
+                            max_tariff = Some(n);
+                        }
+                    }
+                }
+            }
+            "bank" => {
+                if !bank_seen {
+                    bank_seen = true;
+                    if let EcoVal::Block(b) = f.val {
+                        bank_money = eco_iter_first_num(b, "money");
+                        bank_lent = eco_iter_first_num(b, "money_lent");
+                    }
+                }
+            }
+            "poor_tax" => {
+                if !poor_seen {
+                    poor_seen = true;
+                    if let EcoVal::Block(b) = f.val {
+                        poor_tax = eco_iter_first_num(b, "current");
+                    }
+                }
+            }
+            "middle_tax" => {
+                if !middle_seen {
+                    middle_seen = true;
+                    if let EcoVal::Block(b) = f.val {
+                        middle_tax = eco_iter_first_num(b, "current");
+                    }
+                }
+            }
+            "rich_tax" => {
+                if !rich_seen {
+                    rich_seen = true;
+                    if let EcoVal::Block(b) = f.val {
+                        rich_tax = eco_iter_first_num(b, "current");
+                    }
+                }
+            }
+            "incomes" => {
+                if !incomes_seen {
+                    incomes_seen = true;
+                    if let EcoVal::Block(b) = f.val {
+                        incomes = eco_collect_flat_numbers(b);
+                    }
+                }
+            }
+            "expenses" => {
+                if !expenses_seen {
+                    expenses_seen = true;
+                    if let EcoVal::Block(b) = f.val {
+                        expenses = eco_collect_flat_numbers(b);
+                    }
+                }
+            }
+            "stockpile" => {
+                if !stockpile_seen {
+                    stockpile_seen = true;
+                    if let EcoVal::Block(b) = f.val {
+                        stockpile = eco_parse_stockpile(b);
+                    }
+                }
+            }
+            "trade" => {
+                if !trade_seen {
+                    trade_seen = true;
+                    if let EcoVal::Block(b) = f.val {
+                        trade = eco_parse_trade(b);
+                    }
+                }
+            }
+            "national_focus" => {
+                let mut vals: Vec<String> = Vec::new();
+                match f.val {
+                    EcoVal::Block(b) => {
+                        let root = parse_entries(b);
+                        let val = Value::Obj(root);
+                        eco_collect_focus_strings(&val, &mut vals);
+                    }
+                    EcoVal::Str { raw, quoted } => {
+                        let s = eco_val_str_owned(raw, quoted);
+                        if !s.is_empty() {
+                            vals.push(s);
+                        }
+                    }
+                }
+                for v in vals {
+                    if let Some(slot) = national_focus.iter_mut().find(|(n, _)| *n == v) {
+                        slot.1 += 1.0;
+                    } else {
+                        national_focus.push((v, 1.0));
+                    }
+                }
+            }
+            "state" => {
+                if let EcoVal::Block(b) = f.val {
+                    state_count += 1.0;
+                    let (sav, int) = eco_parse_state_fast(b, &mut factories);
+                    state_savings += sav;
+                    state_interest += int;
+                }
+            }
+            _ => {}
+        }
+    }
+
     let income_total: f64 = incomes.iter().sum();
     let expense_total: f64 = expenses.iter().sum();
     let balance = income_total - expense_total;
 
-    let mut stockpile: Vec<(String, f64)> = Vec::new();
-    if let Some(obj) = first(&root, "stockpile").and_then(Value::as_obj) {
-        for e in obj {
-            if let Some(k) = &e.key {
-                if let Value::Str(s) = &e.val {
-                    if let Some(n) = parse_num(s) {
-                        stockpile.push((k.clone(), n));
-                    }
-                }
-            }
-        }
-    }
-    stockpile.sort_by(|a, b| a.0.cmp(&b.0));
-
-    let mut trade: Vec<EcoTradeItem> = Vec::new();
-    if let Some(obj) = first(&root, "trade").and_then(Value::as_obj) {
-        for e in obj {
-            if let Some(good) = &e.key {
-                if let Value::Obj(item) = &e.val {
-                    let limit = eco_find_num(item, "limit").unwrap_or(0.0);
-                    if limit.abs() > 0.0 {
-                        trade.push(EcoTradeItem {
-                            good: good.clone(),
-                            limit,
-                            buy: eco_find_bool(item, "buy"),
-                            automate: eco_find_bool(item, "automate_trade"),
-                        });
-                    }
-                }
-            }
-        }
-    }
-    trade.sort_by(|a, b| a.good.cmp(&b.good));
-
-    let mut national_focus: Vec<(String, f64)> = Vec::new();
-    for e in &root {
-        if e.key.as_deref() == Some("national_focus") {
-            let mut vals: Vec<String> = Vec::new();
-            eco_collect_focus_strings(&e.val, &mut vals);
-            for v in vals {
-                if let Some(slot) = national_focus.iter_mut().find(|(n, _)| *n == v) {
-                    slot.1 += 1.0;
-                } else {
-                    national_focus.push((v, 1.0));
-                }
-            }
-        }
-    }
     national_focus.sort_by(|a, b| {
         b.1.partial_cmp(&a.1)
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| a.0.cmp(&b.0))
     });
-
-    let mut factories = eco_empty_factories();
-    let mut state_count = 0.0;
-    let mut state_savings = 0.0;
-    let mut state_interest = 0.0;
-    for e in &root {
-        if e.key.as_deref() != Some("state") {
-            continue;
-        }
-        let state = match &e.val {
-            Value::Obj(o) => o.as_slice(),
-            _ => continue,
-        };
-        state_count += 1.0;
-        state_savings += eco_find_num(state, "savings").unwrap_or(0.0);
-        state_interest += eco_find_num(state, "interest").unwrap_or(0.0);
-        for se in state {
-            if se.key.as_deref() != Some("state_buildings") {
-                continue;
-            }
-            let sb = match &se.val {
-                Value::Obj(o) => o.as_slice(),
-                _ => continue,
-            };
-            let mut building_objs: Vec<&[Entry]> = Vec::new();
-            if eco_find_str_opt(sb, "building").is_some() {
-                building_objs.push(sb);
-            } else {
-                for be in sb {
-                    if let Value::Obj(sub) = &be.val {
-                        if eco_find_str_opt(sub, "building").is_some() {
-                            building_objs.push(sub.as_slice());
-                        }
-                    }
-                }
-            }
-            for b in building_objs {
-                let building = eco_find_str_opt(b, "building").unwrap_or("").to_string();
-                if building.is_empty() {
-                    continue;
-                }
-                let level = eco_find_num(b, "level").unwrap_or(0.0);
-                let income = eco_find_num(b, "last_income").unwrap_or(0.0);
-                let spending = eco_find_num(b, "last_spending").unwrap_or(0.0);
-                let bmoney = eco_find_num(b, "money").unwrap_or(0.0);
-                let workers = eco_employment_workers(b);
-                factories.count += 1.0;
-                factories.levels += level;
-                factories.total_income += income;
-                factories.total_spending += spending;
-                factories.total_money += bmoney;
-                factories.total_workers += workers;
-                if let Some(agg) = factories.by_type.iter_mut().find(|a| a.building == building) {
-                    agg.count += 1.0;
-                    agg.levels += level;
-                    agg.income += income;
-                    agg.spending += spending;
-                    agg.money += bmoney;
-                    agg.workers += workers;
-                } else {
-                    factories.by_type.push(EcoFactoryAgg {
-                        building,
-                        count: 1.0,
-                        levels: level,
-                        income,
-                        spending,
-                        money: bmoney,
-                        workers,
-                    });
-                }
-            }
-        }
-    }
     factories.by_type.sort_by(|a, b| {
         b.income
             .partial_cmp(&a.income)
@@ -1435,15 +1843,15 @@ fn eco_parse_country(content: &str, tag: &str, budget_history: Vec<f64>) -> EcoC
 
     EcoCountry {
         tag: tag.to_string(),
-        money,
-        bank_money,
-        bank_lent,
-        tax_base,
-        poor_tax,
-        middle_tax,
-        rich_tax,
-        tariffs,
-        max_tariff,
+        money: money.unwrap_or(0.0),
+        bank_money: bank_money.unwrap_or(0.0),
+        bank_lent: bank_lent.unwrap_or(0.0),
+        tax_base: tax_base.unwrap_or(0.0),
+        poor_tax: poor_tax.unwrap_or(0.0),
+        middle_tax: middle_tax.unwrap_or(0.0),
+        rich_tax: rich_tax.unwrap_or(0.0),
+        tariffs: tariffs.unwrap_or(0.0),
+        max_tariff: max_tariff.unwrap_or(0.0),
         incomes,
         expenses,
         income_total,
@@ -1495,7 +1903,110 @@ struct EcoPops {
     artisans_needs_cost: f64,
 }
 
-fn eco_parse_pops<'a>(provinces: &[(String, &'a str)]) -> EcoPops {
+struct EcoPopBlockStats {
+    size: f64,
+    money: f64,
+    literacy: f64,
+    everyday: f64,
+    luxury: f64,
+    production_income: f64,
+    needs_cost: f64,
+}
+
+fn eco_parse_pop_block_fast(content: &str, need_artisan: bool) -> Option<EcoPopBlockStats> {
+    let mut size: Option<f64> = None;
+    let mut money: Option<f64> = None;
+    let mut literacy: Option<f64> = None;
+    let mut everyday: Option<f64> = None;
+    let mut luxury: Option<f64> = None;
+    let mut production_income: Option<f64> = None;
+    let mut needs_cost: Option<f64> = None;
+    let mut it = EcoFieldIter::new(content);
+    while let Some(f) = it.next() {
+        let key = match f.key {
+            Some(k) => k,
+            None => continue,
+        };
+        match key {
+            "size" => {
+                if size.is_none() {
+                    if let EcoVal::Str { raw, .. } = f.val {
+                        if let Some(n) = parse_num(raw) {
+                            size = Some(n);
+                        }
+                    }
+                }
+            }
+            "money" => {
+                if money.is_none() {
+                    if let EcoVal::Str { raw, .. } = f.val {
+                        if let Some(n) = parse_num(raw) {
+                            money = Some(n);
+                        }
+                    }
+                }
+            }
+            "literacy" => {
+                if literacy.is_none() {
+                    if let EcoVal::Str { raw, .. } = f.val {
+                        if let Some(n) = parse_num(raw) {
+                            literacy = Some(n);
+                        }
+                    }
+                }
+            }
+            "everyday_needs" => {
+                if everyday.is_none() {
+                    if let EcoVal::Str { raw, .. } = f.val {
+                        if let Some(n) = parse_num(raw) {
+                            everyday = Some(n);
+                        }
+                    }
+                }
+            }
+            "luxury_needs" => {
+                if luxury.is_none() {
+                    if let EcoVal::Str { raw, .. } = f.val {
+                        if let Some(n) = parse_num(raw) {
+                            luxury = Some(n);
+                        }
+                    }
+                }
+            }
+            "production_income" => {
+                if need_artisan && production_income.is_none() {
+                    if let EcoVal::Str { raw, .. } = f.val {
+                        if let Some(n) = parse_num(raw) {
+                            production_income = Some(n);
+                        }
+                    }
+                }
+            }
+            "needs_cost" => {
+                if need_artisan && needs_cost.is_none() {
+                    if let EcoVal::Str { raw, .. } = f.val {
+                        if let Some(n) = parse_num(raw) {
+                            needs_cost = Some(n);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let size = size?;
+    Some(EcoPopBlockStats {
+        size,
+        money: money.unwrap_or(0.0),
+        literacy: literacy.unwrap_or(0.0),
+        everyday: everyday.unwrap_or(0.0),
+        luxury: luxury.unwrap_or(0.0),
+        production_income: production_income.unwrap_or(0.0),
+        needs_cost: needs_cost.unwrap_or(0.0),
+    })
+}
+
+fn eco_parse_pops_fast(provinces: &[(&str, &str, &str)]) -> EcoPops {
     let mut total_pop = 0.0;
     let mut total_lit_w = 0.0;
     let mut total_money = 0.0;
@@ -1508,80 +2019,91 @@ fn eco_parse_pops<'a>(provinces: &[(String, &'a str)]) -> EcoPops {
     let mut artisans_production_income = 0.0;
     let mut artisans_needs_cost = 0.0;
 
-    for (id_key, content) in provinces {
-        let root = parse_entries(*content);
-        let id = parse_num(id_key.as_str()).unwrap_or(0.0);
-        let name = get_str(&root, "name").to_string();
-
+    for &(_owner, id_key, content) in provinces {
+        let id = parse_num(id_key).unwrap_or(0.0);
+        let mut name: Option<String> = None;
+        let mut name_seen = false;
+        let mut rgo_seen = false;
         let mut rgo_good = String::new();
         let mut rgo_income = 0.0;
         let mut rgo_workers = 0.0;
         let mut rgo_present = false;
-        if let Some(rgo) = first(&root, "rgo").and_then(Value::as_obj) {
-            rgo_present = true;
-            rgo_good = get_str(rgo, "goods_type").to_string();
-            rgo_income = eco_find_num(rgo, "last_income").unwrap_or(0.0);
-            rgo_workers = eco_employment_workers(rgo);
-        }
-
         let mut prov_pop = 0.0;
         let mut prov_lit_w = 0.0;
 
-        for e in &root {
-            let pop_type = match &e.key {
-                Some(k) => k.as_str(),
+        let mut it = EcoFieldIter::new(content);
+        while let Some(f) = it.next() {
+            let key = match f.key {
+                Some(k) => k,
                 None => continue,
             };
-            let pop_obj = match &e.val {
-                Value::Obj(o) => o.as_slice(),
-                _ => continue,
-            };
-            let size = match eco_find_num(pop_obj, "size") {
-                Some(v) => v,
-                None => continue,
-            };
-            let money = eco_find_num(pop_obj, "money").unwrap_or(0.0);
-            let literacy = eco_find_num(pop_obj, "literacy").unwrap_or(0.0);
-            let everyday = eco_find_num(pop_obj, "everyday_needs").unwrap_or(0.0);
-            let luxury = eco_find_num(pop_obj, "luxury_needs").unwrap_or(0.0);
+            match f.val {
+                EcoVal::Str { raw, quoted } => {
+                    if key == "name" && !name_seen {
+                        name_seen = true;
+                        name = Some(eco_val_str_owned(raw, quoted));
+                    }
+                    if key == "rgo" && !rgo_seen {
+                        rgo_seen = true;
+                    }
+                }
+                EcoVal::Block(block) => {
+                    if key == "name" && !name_seen {
+                        name_seen = true;
+                    }
+                    if key == "rgo" && !rgo_seen {
+                        rgo_seen = true;
+                        rgo_present = true;
+                        let parsed = eco_parse_rgo_fast(block);
+                        rgo_good = parsed.good;
+                        rgo_income = parsed.income;
+                        rgo_workers = parsed.workers;
+                    }
+                    if let Some(st) = eco_parse_pop_block_fast(block, key == "artisans") {
+                        let size = st.size;
+                        let money = st.money;
+                        let literacy = st.literacy;
+                        let everyday = st.everyday;
+                        let luxury = st.luxury;
+                        let lit_w = literacy * size;
+                        let everyday_w = everyday * size;
+                        let luxury_w = luxury * size;
 
-            let lit_w = literacy * size;
-            let everyday_w = everyday * size;
-            let luxury_w = luxury * size;
+                        prov_pop += size;
+                        prov_lit_w += lit_w;
+                        total_pop += size;
+                        total_lit_w += lit_w;
+                        total_money += money;
+                        total_everyday_w += everyday_w;
+                        total_luxury_w += luxury_w;
 
-            prov_pop += size;
-            prov_lit_w += lit_w;
-            total_pop += size;
-            total_lit_w += lit_w;
-            total_money += money;
-            total_everyday_w += everyday_w;
-            total_luxury_w += luxury_w;
+                        if let Some(t) = types.iter_mut().find(|t| t.ty == key) {
+                            t.population += size;
+                            t.pops += 1.0;
+                            t.literacy_weighted += lit_w;
+                            t.money += money;
+                            t.everyday_weighted += everyday_w;
+                            t.luxury_weighted += luxury_w;
+                        } else {
+                            types.push(EcoPopType {
+                                ty: key.to_string(),
+                                population: size,
+                                pops: 1.0,
+                                literacy_weighted: lit_w,
+                                money,
+                                everyday_weighted: everyday_w,
+                                luxury_weighted: luxury_w,
+                            });
+                        }
 
-            if let Some(t) = types.iter_mut().find(|t| t.ty == pop_type) {
-                t.population += size;
-                t.pops += 1.0;
-                t.literacy_weighted += lit_w;
-                t.money += money;
-                t.everyday_weighted += everyday_w;
-                t.luxury_weighted += luxury_w;
-            } else {
-                types.push(EcoPopType {
-                    ty: pop_type.to_string(),
-                    population: size,
-                    pops: 1.0,
-                    literacy_weighted: lit_w,
-                    money,
-                    everyday_weighted: everyday_w,
-                    luxury_weighted: luxury_w,
-                });
-            }
-
-            if pop_type == "artisans" {
-                artisans_pops += 1.0;
-                artisans_population += size;
-                artisans_production_income +=
-                    eco_find_num(pop_obj, "production_income").unwrap_or(0.0);
-                artisans_needs_cost += eco_find_num(pop_obj, "needs_cost").unwrap_or(0.0);
+                        if key == "artisans" {
+                            artisans_pops += 1.0;
+                            artisans_population += size;
+                            artisans_production_income += st.production_income;
+                            artisans_needs_cost += st.needs_cost;
+                        }
+                    }
+                }
             }
         }
 
@@ -1592,7 +2114,7 @@ fn eco_parse_pops<'a>(provinces: &[(String, &'a str)]) -> EcoPops {
         };
         prov_out.push(EcoProvince {
             id,
-            name,
+            name: name.unwrap_or_default(),
             population: prov_pop,
             literacy,
             rgo_good,
@@ -1959,52 +2481,190 @@ fn write_pops(out: &mut String, p: &EcoPops) {
     out.push_str("]}");
 }
 
+fn eco_lookup_country_block<'a>(blocks: &[(&'a str, &'a str)], tag: &str) -> Option<&'a str> {
+    let mut lo = 0usize;
+    let mut hi = blocks.len();
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        match blocks[mid].0.cmp(tag) {
+            std::cmp::Ordering::Less => lo = mid + 1,
+            std::cmp::Ordering::Greater => hi = mid,
+            std::cmp::Ordering::Equal => return Some(blocks[mid].1),
+        }
+    }
+    None
+}
+
+fn eco_owner_province_range(provinces: &[(&str, &str, &str)], owner: &str) -> (usize, usize) {
+    let mut lo = 0usize;
+    let mut hi = provinces.len();
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if provinces[mid].0 < owner {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    let start = lo;
+    hi = provinces.len();
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if provinces[mid].0 <= owner {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    (start, lo)
+}
+
 fn write_economy(out: &mut String, text: &str, player: &str) {
-    let scan = eco_scan_top(text, player);
-    let budget_history = eco_parse_f64_block(scan.budget_balance);
+    let mut scan = eco_scan_top(text, player);
+    let budget_history = eco_collect_flat_numbers_opt(scan.budget_balance);
     let market = scan.worldmarket.and_then(eco_parse_market);
-    let country = match scan.country {
-        Some(c) => Some(eco_parse_country(c, player, budget_history)),
+
+    scan.country_blocks.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut country_blocks: Vec<(&str, &str)> = Vec::with_capacity(scan.country_blocks.len());
+    for cb in scan.country_blocks.iter().copied() {
+        if country_blocks.last().map_or(true, |last| last.0 != cb.0) {
+            country_blocks.push(cb);
+        }
+    }
+
+    scan.provinces.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let player_country = match scan.player_country {
+        Some(c) => Some(eco_parse_country_fast(c, player, budget_history)),
         None => None,
     };
-    let pops = if scan.provinces.is_empty() {
-        None
+    let (p_start, p_end) = if player.is_empty() {
+        (0usize, 0usize)
     } else {
-        Some(eco_parse_pops(&scan.provinces))
+        eco_owner_province_range(&scan.provinces, player)
     };
-    let has_production = country.is_some() || pops.is_some();
-    let rgo = eco_build_rgo(pops.as_ref());
+    let player_pops = if p_start < p_end {
+        Some(eco_parse_pops_fast(&scan.provinces[p_start..p_end]))
+    } else {
+        None
+    };
+    let player_has_production = player_country.is_some() || player_pops.is_some();
+    let available =
+        market.is_some() || player_country.is_some() || player_has_production || player_pops.is_some();
+
+    if !available {
+        out.push_str(
+            "{\"available\":false,\"market\":null,\"country\":null,\"production\":null,\"pops\":null}",
+        );
+        return;
+    }
+
     let empty_factories = eco_empty_factories();
-    let factories_ref = match &country {
+    let player_rgo = eco_build_rgo(player_pops.as_ref());
+    let player_factories_ref = match &player_country {
         Some(c) => &c.factories,
         None => &empty_factories,
     };
-    let available = market.is_some() || country.is_some() || has_production || pops.is_some();
 
-    out.push_str("{\"available\":");
-    out.push_str(if available { "true" } else { "false" });
+    out.push_str("{\"available\":true,\"player\":");
+    json_str(out, player);
     out.push_str(",\"market\":");
     match &market {
         Some(m) => write_market(out, m),
         None => out.push_str("null"),
     };
     out.push_str(",\"country\":");
-    match &country {
+    match &player_country {
         Some(c) => write_country(out, c),
         None => out.push_str("null"),
     };
     out.push_str(",\"production\":");
-    if has_production {
-        write_production(out, &rgo, factories_ref, pops.as_ref());
+    if player_has_production {
+        write_production(out, &player_rgo, player_factories_ref, player_pops.as_ref());
     } else {
         out.push_str("null");
     }
     out.push_str(",\"pops\":");
-    match &pops {
+    match &player_pops {
         Some(p) => write_pops(out, p),
         None => out.push_str("null"),
     };
-    out.push('}');
+
+    let mut tags: Vec<&str> = Vec::with_capacity(country_blocks.len() + scan.provinces.len());
+    for &(tag, _) in &country_blocks {
+        tags.push(tag);
+    }
+    for &(owner, _, _) in &scan.provinces {
+        tags.push(owner);
+    }
+    tags.sort_unstable();
+    tags.dedup();
+
+    out.push_str(",\"countries\":{");
+    let mut first_entry = true;
+    for &tag in &tags {
+        if !first_entry {
+            out.push(',');
+        }
+        first_entry = false;
+        json_str(out, tag);
+        out.push_str(":{\"tag\":");
+        json_str(out, tag);
+
+        let owned_country: Option<EcoCountry> = if tag == player {
+            None
+        } else {
+            match eco_lookup_country_block(&country_blocks, tag) {
+                Some(content) => Some(eco_parse_country_fast(content, tag, Vec::new())),
+                None => None,
+            }
+        };
+        let country_ref: Option<&EcoCountry> = if tag == player {
+            player_country.as_ref()
+        } else {
+            owned_country.as_ref()
+        };
+
+        let (ps, pe) = eco_owner_province_range(&scan.provinces, tag);
+        let owned_pops: Option<EcoPops> = if tag == player {
+            None
+        } else if ps < pe {
+            Some(eco_parse_pops_fast(&scan.provinces[ps..pe]))
+        } else {
+            None
+        };
+        let pops_ref: Option<&EcoPops> = if tag == player {
+            player_pops.as_ref()
+        } else {
+            owned_pops.as_ref()
+        };
+
+        let rgo = eco_build_rgo(pops_ref);
+        let has_production = country_ref.is_some() || pops_ref.is_some();
+
+        out.push_str(",\"country\":");
+        match country_ref {
+            Some(c) => write_country(out, c),
+            None => out.push_str("null"),
+        };
+        out.push_str(",\"production\":");
+        if has_production {
+            let factories_ref = match country_ref {
+                Some(c) => &c.factories,
+                None => &empty_factories,
+            };
+            write_production(out, &rgo, factories_ref, pops_ref);
+        } else {
+            out.push_str("null");
+        }
+        out.push_str(",\"pops\":");
+        match pops_ref {
+            Some(p) => write_pops(out, p),
+            None => out.push_str("null"),
+        };
+        out.push('}');
+    }
+    out.push_str("}}");
 }
 
 fn parse_save_bytes(bytes: &[u8]) -> String {

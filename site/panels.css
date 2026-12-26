@@ -300,6 +300,10 @@ a.row-link:hover { color: var(--brass-hi); text-decoration: underline; }
 .econ-tabs .seg-btn.is-active { background: #40321e; color: var(--brass-hi); box-shadow: inset 0 -2px 0 var(--brass); }
 .econ-tabs .seg-btn[aria-pressed=true] { background: #40321e; color: var(--brass-hi); }
 
+.econ-tag-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 0; }
+.econ-tag-field { min-width: 0; max-width: 100%; }
+.econ-tag-field select { min-width: 110px; max-width: 100%; }
+
 .econ-cards {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
@@ -514,6 +518,9 @@ a.row-link:hover { color: var(--brass-hi); text-decoration: underline; }
   .econ-card { padding: 8px 9px; }
   .econ-card-val { font-size: 19px; line-height: 24px; }
   .econ-tabs .seg-btn { padding: 6px 3px; font-size: 13px; }
+  .econ-tag-row { gap: 5px 8px; }
+  .econ-tag-field { flex: 1 1 100%; }
+  .econ-tag-field select { width: 100%; }
   .econ-bar { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; }
   .econ-bar-track { grid-column: 1 / -1; grid-row: 2; }
   .econ-mover .sparkline { width: 64px; }
