@@ -1309,6 +1309,7 @@ struct EcoMarketPrice {
     supply: f64,
     world_pool: f64,
     demand: f64,
+    real_demand: f64,
     sold: f64,
     world_sold: f64,
     player_balance: f64,
@@ -1347,6 +1348,7 @@ fn eco_parse_market(content: &str) -> Option<EcoMarket> {
     let supply_map = first(&root, "supply_pool").and_then(Value::as_obj);
     let world_map = first(&root, "worldmarket_pool").and_then(Value::as_obj);
     let demand_map = first(&root, "demand").and_then(Value::as_obj);
+    let real_demand_map = first(&root, "real_demand").and_then(Value::as_obj);
     let sold_map = first(&root, "actual_sold").and_then(Value::as_obj);
     let world_sold_map = first(&root, "actual_sold_world").and_then(Value::as_obj);
     let balance_map = first(&root, "player_balance").and_then(Value::as_obj);
@@ -1368,6 +1370,7 @@ fn eco_parse_market(content: &str) -> Option<EcoMarket> {
         let supply = eco_map_num(supply_map, &good).unwrap_or(0.0);
         let world_pool = eco_map_num(world_map, &good).unwrap_or(0.0);
         let demand = eco_map_num(demand_map, &good).unwrap_or(0.0);
+        let real_demand = eco_map_num(real_demand_map, &good).unwrap_or(demand);
         let sold = eco_map_num(sold_map, &good).unwrap_or(0.0);
         let world_sold = eco_map_num(world_sold_map, &good).unwrap_or(0.0);
         let player_balance = eco_map_num(balance_map, &good).unwrap_or(0.0);
@@ -1385,6 +1388,7 @@ fn eco_parse_market(content: &str) -> Option<EcoMarket> {
             supply,
             world_pool,
             demand,
+            real_demand,
             sold,
             world_sold,
             player_balance,
@@ -2319,6 +2323,8 @@ fn write_market(out: &mut String, m: &EcoMarket) {
         write_num(out, p.world_pool);
         out.push_str(",\"demand\":");
         write_num(out, p.demand);
+        out.push_str(",\"realDemand\":");
+        write_num(out, p.real_demand);
         out.push_str(",\"sold\":");
         write_num(out, p.sold);
         out.push_str(",\"worldSold\":");

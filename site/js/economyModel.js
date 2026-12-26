@@ -206,16 +206,21 @@ function normalizeMarket(raw) {
     const change = finiteOr(item.change, price - previous);
     const changePct = finiteOr(item.changePct ?? item.change_pct ?? item.changePercent,
       previous ? (change / previous) * 100 : 0);
+    const demand = num(item.demand);
+    const realDemand = finiteOr(item.realDemand ?? item.real_demand, demand);
     return {
       good,
       label: goodLabel(good),
+      moneyGood: good === 'precious_metal',
       price,
       previous,
       change,
       changePct,
       supply: num(item.supply ?? item.supplyPool ?? item.supply_pool),
       worldPool: num(item.worldPool ?? item.world_pool),
-      demand: num(item.demand),
+      demand,
+      realDemand,
+      excessDemand: Math.max(0, demand - realDemand),
       sold: num(item.sold),
       worldSold: num(item.worldSold ?? item.world_sold),
       playerBalance: num(item.playerBalance ?? item.player_balance),
@@ -613,6 +618,7 @@ function emptyPuir() {
     utilityTags: [],
     roles: {},
     injections: { count: 0, money: 0, byTag: [] },
+    worldBankRgoBuys: { count: 0, goods: [], excessTotal: 0 },
     counts: {
       hostNation: 0, ghostland: 0, worldBankOff: 0, showingHostDecisions: 0,
       denyGrant: 0, newWorldNation: 0, northAmericanImmigrantNation: 0,
@@ -698,15 +704,34 @@ export function puirAnalysis(economy) {
 
   const worldBankTag = worldBankFactoryTag || (tags.has('LCT') ? 'LCT' : null);
   const worldBankEntry = worldBankTag ? entryByTag.get(worldBankTag) : null;
+  const worldBankPrecious = (worldBankEntry?.production?.rgo?.byGood ?? [])
+    .find(good => good && good.good === 'precious_metal') || null;
   const worldBank = worldBankTag ? {
     tag: worldBankTag,
     label: PUIR_TAG_LABELS[worldBankTag] || '',
     flags: flagsByTag.get(worldBankTag) || [],
     money: worldBankEntry?.country ? num(worldBankEntry.country.money) : null,
     factories: worldBankFactoryCounts.get(worldBankTag) || 0,
+    extraFactories: Math.max(0, (worldBankFactoryCounts.get(worldBankTag) || 0) - 8),
+    preciousMetalIncome: num(worldBankPrecious?.income),
+    preciousMetalWorkers: num(worldBankPrecious?.workers),
     injectionCount: num(worldBankEntry?.production?.factories?.injectionCount),
     injectedMoney: num(worldBankEntry?.production?.factories?.injectedMoney)
   } : null;
+
+  const rgoBuyRows = [];
+  for (const price of economy.market?.prices ?? []) {
+    const demand = num(price.demand);
+    const realDemand = num(price.realDemand, demand);
+    const excess = demand - realDemand;
+    if (excess > 1_000_000) rgoBuyRows.push({ good: price.good, label: price.label, demand, realDemand, excess });
+  }
+  rgoBuyRows.sort((a, b) => b.excess - a.excess || order.compare(a.good, b.good));
+  const worldBankRgoBuys = {
+    count: rgoBuyRows.length,
+    goods: rgoBuyRows.map(row => row.good),
+    excessTotal: rgoBuyRows.reduce((sum, row) => sum + row.excess, 0)
+  };
 
   const ghostTag = tags.has('GHO')
     ? 'GHO'
@@ -767,10 +792,19 @@ export function puirAnalysis(economy) {
 
   const assumptions = [];
   if (worldBank || worldBankFactoryTotal > 0) {
-    assumptions.push('PUIR replaces gold with a World Bank that pumps money into the economy by buying excess RGO goods; its world_bank_factory buildings produce precious_metal.');
+    assumptions.push('PUIR replaces gold with a World Bank that pumps money into the economy by buying excess RGO goods; its world_bank_factory buildings convert precious_metal directly into money.');
   }
   if (worldBank) {
-    assumptions.push(`Liechtenstein (${worldBank.tag}) is PUIR's World Bank tag, holding ${fmtQty(worldBank.factories)} world_bank_factory building${worldBank.factories === 1 ? '' : 's'} and carrying ghostland/world_bank_off flags.`);
+    const pm = worldBank.preciousMetalIncome > 0
+      ? ` Its precious-metal RGO (${fmtQty(worldBank.preciousMetalWorkers)} workers) is the money pump: ${fmtMoney(worldBank.preciousMetalIncome)} of precious-metal output converted directly to money.`
+      : '';
+    assumptions.push(`Liechtenstein (${worldBank.tag}) is PUIR's World Bank tag, holding ${fmtQty(worldBank.factories)} world_bank_factory building${worldBank.factories === 1 ? '' : 's'} and carrying ghostland/world_bank_off flags.${pm}`);
+    if (worldBank.extraFactories > 0) {
+      assumptions.push(`8 world_bank_factory buildings come from the World Bank setup event (event 9991160); ${fmtQty(worldBank.extraFactories)} extra come from host Restart Bank Construction decisions.`);
+    }
+  }
+  if (worldBankRgoBuys.count > 0) {
+    assumptions.push(`World Bank RGO purchases: ${fmtQty(worldBankRgoBuys.count)} raw goods carry standing demand far above real demand in the market save (real_demand is tracked separately); RGO prices and RGO income are supported by the bank's purchases.`);
   }
   if (ghostCountry) {
     assumptions.push(`Ghost Country (${ghostCountry.tag}) is PUIR's ghostland utility tag, used for host and event scaffolding rather than normal Great Power play.`);
@@ -811,6 +845,7 @@ export function puirAnalysis(economy) {
     utilityTags,
     roles,
     injections,
+    worldBankRgoBuys,
     counts,
     assumptions
   };
@@ -1004,11 +1039,16 @@ export function rankingEntries(economy) {
   return entries;
 }
 
-export function rankingSummary(economy, metricId) {
+export function rankingSummary(economy, metricId, tagOverride) {
   const metric = resolveRankingMetric(metricId);
   const category = rankingCategory(metric);
   const entries = rankingEntries(economy);
-  const player = text(economy?.player);
+  const player = text(tagOverride ?? economy?.player);
+  const excludeRaw = economy?.rankingExcludeTags;
+  const excludeList = Array.isArray(excludeRaw)
+    ? excludeRaw
+    : excludeRaw instanceof Set ? Array.from(excludeRaw) : [];
+  const excluded = !!player && excludeList.includes(player);
   const ranked = entries
     .filter(entry => entry.metrics[metric] != null && Number.isFinite(entry.metrics[metric]))
     .sort((a, b) => a.ranks[metric] - b.ranks[metric] || order.compare(a.tag, b.tag));
@@ -1027,6 +1067,7 @@ export function rankingSummary(economy, metricId) {
     tagCount: entries.length,
     rankedCount: ranked.length,
     playerTag: player,
+    excluded,
     playerRank,
     playerValue: playerEntry ? playerEntry.metrics[metric] : null,
     playerFormatted: formatRankingValue(metric, playerEntry ? playerEntry.metrics[metric] : null),

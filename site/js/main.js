@@ -13,7 +13,7 @@ let stage, loading = false, ready = false, modeRequest = 0;
 let economy3d = null, economy3dModule = null, economy3dFailed = false, webgl2Available = null;
 try { if (localStorage.getItem('vic2-mode') === '2d') store.mode = '2d'; } catch { /* Storage is optional. */ }
 if (new URLSearchParams(location.search).has('debug')) {
-  window.__vic2 = { store, get model() { return store.model; }, get stage() { return stage; } };
+  window.__vic2 = { store, get model() { return store.model; }, get stage() { return stage; }, get economy3d() { return economy3d; } };
 }
 const panels = createPanels({
   ledger: $('#ledger'), dossier: $('#dossier'), change, hover, open, step, select,

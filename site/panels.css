@@ -309,6 +309,8 @@ a.row-link:hover { color: var(--brass-hi); text-decoration: underline; }
 .econ-puir-toggle input { width: 15px; height: 15px; margin: 0; accent-color: var(--brass); cursor: pointer; }
 .econ-puir-sub { font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
 .econ-puir-tag-note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; font-size: 13px; line-height: 18px; color: var(--paper-dim); overflow-wrap: anywhere; }
+.econ-puir-context, .econ-puir-dossier-notes { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.econ-puir-context .economy-note, .econ-puir-dossier-notes .economy-note { margin: 0; }
 .econ-puir-role { color: var(--brass-hi); font-weight: 500; }
 .econ-puir-tag-flags { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
 .econ-puir-flag {

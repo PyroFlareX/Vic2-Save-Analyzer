@@ -166,7 +166,7 @@ function historyChart(history, label) {
 }
 
 function sortedPriceRows(economy) {
-  return (economy.market?.prices ?? []).slice().sort((a, b) =>
+  return (economy.market?.prices ?? []).filter(price => !price.moneyGood).slice().sort((a, b) =>
     Math.abs(b.changePct) - Math.abs(a.changePct) || a.i - b.i);
 }
 
@@ -375,6 +375,13 @@ function rankingControls(store, api, economy, puir) {
         text: `PUIR utility tags excluded: ${puir.utilityTags.join(', ')}.`
       })
     : null;
+  const caveatNote = store.puirMode && puir?.detected
+    ? h('span', {
+        class: 'econ-rank-puir muted',
+        id: 'econ-rank-puir-caveat',
+        text: 'PUIR caveats: day-one grants inflate treasury; World Bank RGO purchases support RGO income; new-world tags benefit from rotating Americas immigration.'
+      })
+    : null;
   return h('div', { class: 'econ-rank-controls', id: 'econ-rank-controls' },
     h('label', { class: 'field econ-rank-field' },
       h('span', { class: 'field-label', text: 'Ranking category' }),
@@ -390,7 +397,8 @@ function rankingControls(store, api, economy, puir) {
       class: 'econ-rank-desc muted',
       text: `${category.description} ${fmtQty(summary.rankedCount)} of ${fmtQty(summary.tagCount)} tags ranked.`
     }),
-    excludedNote
+    excludedNote,
+    caveatNote
   );
 }
 
@@ -667,9 +675,14 @@ function puirTagInfo(economy, tag, puir) {
   const knownFlags = flags
     .filter(flag => flag in PUIR_COUNTRY_FLAG_NOTES)
     .map(flag => ({ name: flag, note: PUIR_COUNTRY_FLAG_NOTES[flag] }));
+  const role = puir?.roles?.[tag] || '';
+  const immigrant = flags.some(flag =>
+    flag === 'new_world_nation' || flag === 'north_american_immigrant_nation' || flag === 'south_american_immigrant_nation');
   return {
     tag: tag ? String(tag) : '',
-    role: puir?.roles?.[tag] || '',
+    role,
+    utility: /World Bank|Ghost/i.test(role),
+    immigrant,
     flags,
     knownFlags,
     injectionCount: Number(factories?.injectionCount) || 0,
@@ -727,6 +740,39 @@ function puirTagNote(store, economy, puir) {
   return h('div', { class: 'econ-puir-tag-note', id: 'econ-puir-tag-note' }, children);
 }
 
+function puirContextNotes(store, economy, section) {
+  if (!store?.puirMode) return [];
+  const puir = puirAnalysis(economy);
+  if (!puir.detected) return [];
+  const tag = economy.selectedTag || economy.tag || economy.player || '';
+  const info = puirTagInfo(economy, tag, puir);
+  const notes = [];
+  if (section === 'prices') {
+    if (puir.worldBankRgoBuys?.count > 0) {
+      notes.push(`PUIR World Bank buys excess RGO goods: ${fmtQty(puir.worldBankRgoBuys.count)} raw goods carry standing demand far above real demand; Real demand is shown separately.`);
+    }
+    notes.push("Precious metal is Victoria II's money good (not traded as a normal good); PUIR turns LCT's precious-metal RGO and world_bank_factory into the World Bank money pump.");
+  } else if (section === 'production') {
+    notes.push('PUIR World Bank standing RGO purchases support RGO income and prices across every tag.');
+    if (info.role && /World Bank/i.test(info.role)) {
+      const bank = puir.worldBank;
+      if (bank) {
+        notes.push(`World Bank (${bank.tag}) runs ${fmtQty(bank.factories)} world_bank_factory buildings${bank.preciousMetalIncome > 0 ? ` and a ${fmtMoney(bank.preciousMetalIncome)} precious-metal RGO (${fmtQty(bank.preciousMetalWorkers)} workers)` : ''}; precious metal is minted directly into money.`);
+      }
+    } else if (economy.production?.factories?.byType?.some(f => f.building === 'world_bank_factory')) {
+      notes.push('world_bank_factory buildings are scripted World Bank infrastructure, not normal factories.');
+    }
+  } else if (section === 'pops') {
+    if (info.immigrant) {
+      notes.push('PUIR immigration: new_world_nation tags receive rotating monthly North/South America immigration, reduced emigration, and faster assimilation.');
+    }
+    if (info.utility) {
+      notes.push(`PUIR utility tag (${info.role || 'ghostland'}): scripted population totals are excluded from PUIR rankings.`);
+    }
+  }
+  return notes;
+}
+
 function puirCard(store, economy, puir) {
   if (!store.puirMode) return null;
   if (!puir.detected) {
@@ -742,10 +788,18 @@ function puirCard(store, economy, puir) {
   if (puir.worldBank) {
     const bank = puir.worldBank;
     cards.push(kpiCard('World Bank', bank.label ? `${bank.tag} · ${bank.label}` : bank.tag,
-      `${fmtQty(bank.factories)} world_bank_factory${bank.money != null ? ` · ${fmtMoney(bank.money)} treasury` : ''}`));
+      `${fmtQty(bank.factories)} world_bank_factory${bank.money != null ? ` · ${fmtMoney(bank.money)} treasury` : ''}${bank.extraFactories > 0 ? ` · ${fmtQty(bank.extraFactories)} extra via Restart Bank Construction` : ''}`));
+    if (bank.preciousMetalIncome > 0) {
+      cards.push(kpiCard('Precious-metal RGO', fmtMoney(bank.preciousMetalIncome),
+        `${fmtQty(bank.preciousMetalWorkers)} workers · direct money pump`));
+    }
   }
   if (puir.ghostCountry) {
     cards.push(kpiCard('Ghost Country', puir.ghostCountry.tag, 'ghostland utility tag'));
+  }
+  if (puir.worldBankRgoBuys?.count > 0) {
+    cards.push(kpiCard('World Bank RGO demand', `${fmtQty(puir.worldBankRgoBuys.count)} RGO goods`,
+      'standing purchases above real demand'));
   }
   cards.push(kpiCard('Factory injections', `${fmtQty(puir.injections.count)} active`,
     `${fmtMoney(puir.injections.money)} scheduled · ${fmtQty(puir.injections.byTag.length)} tags`));
@@ -965,6 +1019,11 @@ export function renderEconomyDashboard(store, api) {
   if (section !== 'rankings') {
     const tagNote = puirTagNote(store, economy, puir);
     if (tagNote) inner.append(tagNote);
+    const contextNotes = puirContextNotes(store, economy, section);
+    if (contextNotes.length) {
+      inner.append(h('div', { class: 'econ-puir-context', id: 'econ-puir-context' },
+        contextNotes.map(text => h('p', { class: 'economy-note muted', text }))));
+    }
   }
 
   if (store.mode !== '2d' && (section === 'overview' || section === 'rankings' || availableRows(economy, section))) {
@@ -1112,12 +1171,19 @@ function priceDossier(store, economy) {
       fact('Supply', fmtQty(selected.supply)),
       fact('World pool', fmtQty(selected.worldPool)),
       fact('Demand', fmtQty(selected.demand)),
+      selected.realDemand !== selected.demand ? fact('Real demand', fmtQty(selected.realDemand)) : null,
       fact('Sold', fmtQty(selected.sold)),
       fact('World sold', fmtQty(selected.worldSold)),
       economy.isPlayer ? fact('Player balance', fmtQty(selected.playerBalance)) : null,
       fact('History points', fmtQty(selected.history.length))
     ),
-    marketGoodNote(economy.country, selected.good)
+    marketGoodNote(economy.country, selected.good),
+    selected.moneyGood
+      ? h('p', { class: 'economy-note muted', text: "Money good — precious metal is not traded as a normal good; its output is converted directly into money. In PUIR, the World Bank's precious-metal RGO and world_bank_factory mint money." })
+      : null,
+    selected.realDemand !== selected.demand && store.puirMode
+      ? h('p', { class: 'economy-note muted', text: 'PUIR World Bank standing purchases inflate market demand for this RGO; Real demand excludes the bank purchase order.' })
+      : null
   );
   return body;
 }
@@ -1152,6 +1218,9 @@ function productionDossier(store, economy) {
   ];
   if (isRgo) {
     facts.push(fact('Provinces', selected.provinces?.length ? selected.provinces.join(', ') : '—'));
+    if (store.puirMode && selected.good === 'precious_metal') {
+      facts.push(fact('PUIR', 'Money good — precious metal is converted directly into money (World Bank money pump).'));
+    }
   } else {
     facts.push(
       fact('Spending', fmtMoney(selected.spending)),
@@ -1159,6 +1228,9 @@ function productionDossier(store, economy) {
       fact('Levels', fmtQty(selected.levels)),
       fact('Buildings', fmtQty(selected.count))
     );
+    if (store.puirMode && selected.building === 'world_bank_factory') {
+      facts.push(fact('PUIR', 'World Bank infrastructure — scripted bank factory (precious_metal → money), not normal industry.'));
+    }
   }
   return h('div', { class: 'economy-dossier-body' },
     dossierHead(selected.name, kindLabel),
@@ -1212,14 +1284,15 @@ function popDossier(store, economy) {
 
 function overviewDossier(store, economy) {
   const { market, country, production, pops } = economy;
-  const ranking = rankingSummary(economy, 'overall');
+  const selectedTag = economy.selectedTag || economy.tag || economy.player || '';
+  const ranking = rankingSummary(economy, 'overall', selectedTag);
   const meta = market
     ? `Market update ${market.lastUpdate || 'Unknown'} · ${fmtQty(market.historyPoints)} history points`
     : 'No market data recorded';
   const puir = store.puirMode ? puirAnalysis(economy) : null;
   const puirFacts = [];
   if (puir?.detected) {
-    const tag = economy.selectedTag || economy.tag || economy.player || '';
+    const tag = selectedTag;
     const info = puirTagInfo(economy, tag, puir);
     puirFacts.push(fact('PUIR detected', puir.summary));
     if (info.role) puirFacts.push(fact('PUIR role', info.role));
@@ -1236,6 +1309,16 @@ function overviewDossier(store, economy) {
     }
     if (puir.worldBank && tag === puir.worldBank.tag && puir.worldBank.factories > 0) {
       puirFacts.push(fact('World Bank factories', fmtQty(puir.worldBank.factories)));
+      if (puir.worldBank.extraFactories > 0) {
+        puirFacts.push(fact('Extra bank builds', `${fmtQty(puir.worldBank.extraFactories)} via Restart Bank Construction`));
+      }
+      if (puir.worldBank.preciousMetalIncome > 0) {
+        puirFacts.push(fact('Precious-metal RGO',
+          `${fmtQty(puir.worldBank.preciousMetalWorkers)} workers · ${fmtMoney(puir.worldBank.preciousMetalIncome)}`));
+      }
+    }
+    if (puir.worldBankRgoBuys?.count > 0) {
+      puirFacts.push(fact('World Bank RGO demand', `${fmtQty(puir.worldBankRgoBuys.count)} RGO goods above real demand`));
     }
   }
   return h('div', { class: 'economy-dossier-body' },
@@ -1247,8 +1330,8 @@ function overviewDossier(store, economy) {
       fact('Literacy', pops ? fmtPct(pops.literacy) : '—'),
       fact('RGO income', production ? fmtMoney(production.rgo.totalIncome) : '—'),
       fact('Factory output', production ? fmtMoney(production.factories.totalIncome) : '—'),
-      fact('Overall power', ranking.playerFormatted),
-      fact('World rank', ranking.playerRank ? `#${fmtQty(ranking.playerRank)} of ${fmtQty(ranking.rankedCount)}` : '—'),
+      fact('Overall power', ranking.excluded ? 'Excluded (PUIR utility tag)' : ranking.playerFormatted),
+      fact('World rank', ranking.excluded ? '—' : ranking.playerRank ? `#${fmtQty(ranking.playerRank)} of ${fmtQty(ranking.rankedCount)}` : '—'),
       ...puirFacts
     ),
     moversSection(economy)
@@ -1387,6 +1470,13 @@ export function renderEconomyDossier(store, api) {
     else inner.append(popDossier(store, economy));
   } else {
     inner.append(overviewDossier(store, economy));
+  }
+  const contextNotes = puirContextNotes(store, economy, section);
+  if (contextNotes.length) {
+    inner.append(h('section', { class: 'econ-section econ-puir-dossier-notes' },
+      h('h3', { class: 'eyebrow', text: 'PUIR notes' }),
+      contextNotes.map(text => h('p', { class: 'economy-note muted', text }))
+    ));
   }
   return inner;
 }

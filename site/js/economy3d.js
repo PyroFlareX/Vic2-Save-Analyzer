@@ -254,7 +254,14 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
   root.append(head, view);
 
   // ---------- Three.js core ----------
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'high-performance' });
+  const initialDpr = window.devicePixelRatio || 1;
+  const renderer = new THREE.WebGLRenderer({
+    canvas,
+    // At HiDPI densities the pixel grid already smooths edges; skip MSAA there to cut GPU load.
+    antialias: initialDpr < 1.5,
+    alpha: false,
+    powerPreference: 'high-performance'
+  });
   renderer.setClearColor(PALETTE.night, 1);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -314,6 +321,13 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
   let hasSized = false;
   let pointerDown = null;
   let lastHoverAt = 0;
+  let lastInputAt = 0;
+  let lastLabelAt = 0;
+  const maxPixelRatio = Math.min(initialDpr, 2);
+  let pixelRatio = Math.min(maxPixelRatio, 1.75);
+  let frameSamples = 0;
+  let frameTimeSum = 0;
+  let lastFrameAt = 0;
   const pointer = new THREE.Vector2();
   const raycaster = new THREE.Raycaster();
   const tmpVec = new THREE.Vector3();
@@ -341,17 +355,11 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
     const hit = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
     hit.position.set(x, y, z);
     hit.userData.pick = pick;
+    // Raycaster still intersects invisible meshes, so skipping the draw call is free.
+    hit.visible = false;
     parent.add(hit);
     pickables.push(hit);
     return hit;
-  }
-
-  function registerSectorPick(group, section) {
-    group.traverse(obj => {
-      if (!obj.isMesh || !obj.material || obj.userData.noPick) return;
-      obj.userData.pick = { type: 'navigate', section };
-      pickables.push(obj);
-    });
   }
 
   function addLabel(text, sub, position, { rowId = null, priority = 0, className = '' } = {}) {
@@ -367,18 +375,28 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
     }
     el.hidden = true;
     labelsLayer.append(el);
-    el.hidden = false;
-    const rect = el.getBoundingClientRect();
-    el.hidden = true;
-    const width = rect.width || Math.max(60, (String(text).length + String(sub || '').length) * 6.5 + 18);
-    const height = rect.height || 34;
-    const label = { el, position: position.clone(), rowId, priority, order: labels.length, halfW: width / 2, height };
+    const label = { el, position: position.clone(), rowId, priority, order: labels.length, halfW: 0, height: 34 };
     labels.push(label);
     if (rowId != null) {
       const row = worldRows.find(item => item.id === rowId);
       if (row) row.labels.push(el);
     }
     return label;
+  }
+
+  function measureLabels() {
+    if (!labels.length) return;
+    labelsLayer.style.visibility = 'hidden';
+    for (const label of labels) label.el.hidden = false;
+    const rects = labels.map(label => label.el.getBoundingClientRect());
+    labels.forEach((label, index) => {
+      const rect = rects[index];
+      const text = label.el.textContent || '';
+      label.halfW = (rect.width || Math.max(60, text.length * 6.5 + 18)) / 2;
+      label.height = rect.height || 34;
+      label.el.hidden = true;
+    });
+    labelsLayer.style.visibility = '';
   }
 
   function rowMat(row, color, opts = {}) {
@@ -407,6 +425,18 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
     billboards.push(halo);
     row.halo = halo;
     return halo;
+  }
+
+  function addMergedMesh(parent, item, color, opts, geos) {
+    if (!geos || !geos.length) return null;
+    const merged = geos.length === 1 ? geos[0] : THREE.mergeGeometries(geos, false);
+    if (geos.length > 1) {
+      for (const geo of geos) geo.dispose();
+    }
+    if (!merged) return null;
+    const mesh = new THREE.Mesh(merged, item ? rowMat(item, color, opts) : makeMat(color, opts));
+    parent.add(mesh);
+    return mesh;
   }
 
   function addDais(group, item, radius, sides = 8, height = 0.1) {
@@ -502,6 +532,7 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
     const zSpan = n > 1 ? Math.min(7.6, n * 1.05) : 0;
     const zStep = n > 1 ? zSpan / (n - 1) : 1;
     const left = -5.9, right = 5.9;
+    const baselinePoints = [];
 
     rows.forEach((row, index) => {
       const z = n > 1 ? -zSpan / 2 + index * (zSpan / (n - 1)) : 0;
@@ -539,11 +570,7 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
         group.add(ribbon);
       }
 
-      const baseline = new THREE.LineSegments(
-        new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(left, 0.14, 0), new THREE.Vector3(right, 0.14, 0)]),
-        rowMat(item, PALETTE.brass, { basic: true, transparent: true, opacity: 0.22, depthWrite: false })
-      );
-      group.add(baseline);
+      baselinePoints.push(new THREE.Vector3(left, 0.14, z), new THREE.Vector3(right, 0.14, z));
 
       if (points.length >= 2) {
         const path = smoothPath(points, 4);
@@ -590,6 +617,13 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
 
       addPickBox(group, right - left + 0.6, 4.5, Math.max(0.55, zStep * 0.78), 0, 2.3, 0, { type: 'row', id: row.i });
     });
+
+    if (baselinePoints.length) {
+      world.add(new THREE.LineSegments(
+        new THREE.BufferGeometry().setFromPoints(baselinePoints),
+        makeMat(PALETTE.brass, { basic: true, transparent: true, opacity: 0.22, depthWrite: false })
+      ));
+    }
   }
 
   // ---------- Production "skyline" ----------
@@ -627,14 +661,12 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
         );
         body.position.y = 0.15 + bodyH / 2;
         group.add(body);
-        for (const factor of [0.32, 0.68]) {
-          const band = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.48, 0.48, 0.052, 24, 1, true),
-            rowMat(item, PALETTE.brassHi, { metalness: 0.85, roughness: 0.25, emissive: PALETTE.brass, emissiveIntensity: 0.45 })
-          );
-          band.position.y = 0.15 + bodyH * factor;
-          group.add(band);
-        }
+        const bandGeos = [0.32, 0.68].map(factor => {
+          const band = new THREE.CylinderGeometry(0.48, 0.48, 0.052, 24, 1, true);
+          band.translate(0, 0.15 + bodyH * factor, 0);
+          return band;
+        });
+        addMergedMesh(group, item, PALETTE.brassHi, { metalness: 0.85, roughness: 0.25, emissive: PALETTE.brass, emissiveIntensity: 0.45 }, bandGeos);
         const roof = new THREE.Mesh(
           new THREE.CylinderGeometry(0, 0.56, 0.42, 12),
           rowMat(item, PALETTE.brass, { metalness: 0.55, roughness: 0.4, emissive: 0x4a3411, emissiveIntensity: 0.25 })
@@ -657,15 +689,18 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
         const tiers = Math.max(2, Math.min(4, Math.round(safeNum(row.levels, 2))));
         const towerH = Math.max(0.45, h - 0.45);
         const tierH = towerH / tiers;
+        const lowerTierGeos = [];
+        let topTierGeo = null;
         for (let t = 0; t < tiers; t++) {
           const width = 0.82 - t * 0.14;
-          const tint = t === tiers - 1 ? 0x5b7f9e : PALETTE.factoryDark;
-          const seg = new THREE.Mesh(
-            new THREE.BoxGeometry(width, tierH * 0.86, width),
-            rowMat(item, tint, { roughness: 0.45, metalness: 0.55, emissive: 0x102430, emissiveIntensity: 0.25 })
-          );
-          seg.position.y = 0.15 + t * tierH * 0.9 + tierH * 0.43;
-          group.add(seg);
+          const geo = new THREE.BoxGeometry(width, tierH * 0.86, width);
+          geo.translate(0, 0.15 + t * tierH * 0.9 + tierH * 0.43, 0);
+          if (t === tiers - 1) topTierGeo = geo;
+          else lowerTierGeos.push(geo);
+        }
+        addMergedMesh(group, item, PALETTE.factoryDark, { roughness: 0.45, metalness: 0.55, emissive: 0x102430, emissiveIntensity: 0.25 }, lowerTierGeos);
+        if (topTierGeo) {
+          addMergedMesh(group, item, 0x5b7f9e, { roughness: 0.45, metalness: 0.55, emissive: 0x102430, emissiveIntensity: 0.25 }, [topTierGeo]);
         }
         const trim = new THREE.Mesh(
           new THREE.BoxGeometry(0.86, 0.055, 0.86),
@@ -681,14 +716,13 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
         );
         chimney.position.set(0.28, topY + chimneyH / 2 - 0.04, 0.22);
         group.add(chimney);
+        const windowGeos = [];
         for (let wi = 0; wi < 3; wi++) {
-          const win = new THREE.Mesh(
-            new THREE.BoxGeometry(0.12, 0.1, 0.03),
-            rowMat(item, PALETTE.window, { basic: true })
-          );
-          win.position.set(-0.22 + wi * 0.22, 0.15 + tierH * 0.45, 0.43);
-          group.add(win);
+          const win = new THREE.BoxGeometry(0.12, 0.1, 0.03);
+          win.translate(-0.22 + wi * 0.22, 0.15 + tierH * 0.45, 0.43);
+          windowGeos.push(win);
         }
+        addMergedMesh(group, item, PALETTE.window, { basic: true }, windowGeos);
         const orbY = topY + 0.18;
         const orb = new THREE.Mesh(
           sphereGeometry(0.13, 12, 8),
@@ -751,24 +785,22 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
       addDais(group, item, radius * 1.55, 6, 0.1);
       const tiers = 4;
       const tierH = Math.max(0.2, (h - 0.16) / tiers);
+      const tierGeos = [];
+      const bandGeos = [];
       for (let t = 0; t < tiers; t++) {
         const rBottom = radius * (1 - t * 0.1);
         const rTop = radius * (1 - (t + 1) * 0.1);
-        const tier = new THREE.Mesh(
-          new THREE.CylinderGeometry(Math.max(0.12, rTop * 0.95), Math.max(0.16, rBottom), tierH * 0.88, 6),
-          rowMat(item, color, { roughness: 0.42, metalness: 0.45, emissive: color, emissiveIntensity: 0.14 })
-        );
-        tier.position.y = 0.18 + t * tierH + tierH * 0.44;
-        group.add(tier);
+        const tier = new THREE.CylinderGeometry(Math.max(0.12, rTop * 0.95), Math.max(0.16, rBottom), tierH * 0.88, 6);
+        tier.translate(0, 0.18 + t * tierH + tierH * 0.44, 0);
+        tierGeos.push(tier);
         if (t > 0) {
-          const band = new THREE.Mesh(
-            new THREE.CylinderGeometry(rBottom * 0.98, rBottom * 0.98, 0.044, 24, 1, true),
-            rowMat(item, PALETTE.brassHi, { metalness: 0.8, roughness: 0.25, emissive: PALETTE.brass, emissiveIntensity: 0.4 })
-          );
-          band.position.y = 0.18 + t * tierH;
-          group.add(band);
+          const band = new THREE.CylinderGeometry(rBottom * 0.98, rBottom * 0.98, 0.044, 24, 1, true);
+          band.translate(0, 0.18 + t * tierH, 0);
+          bandGeos.push(band);
         }
       }
+      addMergedMesh(group, item, color, { roughness: 0.42, metalness: 0.45, emissive: color, emissiveIntensity: 0.14 }, tierGeos);
+      addMergedMesh(group, item, PALETTE.brassHi, { metalness: 0.8, roughness: 0.25, emissive: PALETTE.brass, emissiveIntensity: 0.4 }, bandGeos);
       const orbY = 0.15 + tiers * tierH + 0.16;
       const orb = new THREE.Mesh(
         sphereGeometry(0.14, 12, 8),
@@ -784,29 +816,35 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
       addPickBox(group, radius * 2.4, h + 0.9, radius * 2.4, 0, (h + 0.9) / 2, 0, { type: 'row', id: row.i });
     });
 
-    // Province markers around the outer ring.
+    // Province markers around the outer ring (batched into two draw calls).
     const provinces = (economy.pops?.provinces ?? []).slice(0, 16);
     if (provinces.length) {
       const maxPop = Math.max(1, ...provinces.map(p => Math.max(0, safeNum(p.population))));
       const provinceR = 5.9;
+      const pillarGeos = [];
+      const tipGeos = [];
       provinces.forEach((province, index) => {
         const angle = (index / provinces.length) * TAU + 0.2;
         const px = Math.cos(angle) * provinceR;
         const pz = Math.sin(angle) * provinceR;
         const ph = 0.35 + 1.9 * Math.sqrt(clamp(safeNum(province.population) / maxPop, 0, 1));
-        const pillar = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.10, 0.14, ph, 6),
-          makeMat(PALETTE.slate, { roughness: 0.6, metalness: 0.35, emissive: 0x2a2b25, emissiveIntensity: 0.25 })
-        );
-        pillar.position.set(px, 0.08 + ph / 2, pz);
-        world.add(pillar);
-        const tip = new THREE.Mesh(
-          sphereGeometry(0.06, 8, 6),
-          makeMat(PALETTE.brassHi, { metalness: 0.7, roughness: 0.25, emissive: PALETTE.brass, emissiveIntensity: 0.7 })
-        );
-        tip.position.set(px, 0.08 + ph + 0.06, pz);
-        world.add(tip);
+        const pillar = new THREE.CylinderGeometry(0.10, 0.14, ph, 6);
+        pillar.translate(px, 0.08 + ph / 2, pz);
+        pillarGeos.push(pillar);
+        const tip = sphereGeometry(0.06, 8, 6);
+        tip.translate(px, 0.08 + ph + 0.06, pz);
+        tipGeos.push(tip);
       });
+      const mergedPillars = THREE.mergeGeometries(pillarGeos, false);
+      for (const geo of pillarGeos) geo.dispose();
+      if (mergedPillars) {
+        world.add(new THREE.Mesh(mergedPillars, makeMat(PALETTE.slate, { roughness: 0.6, metalness: 0.35, emissive: 0x2a2b25, emissiveIntensity: 0.25 })));
+      }
+      const mergedTips = THREE.mergeGeometries(tipGeos, false);
+      for (const geo of tipGeos) geo.dispose();
+      if (mergedTips) {
+        world.add(new THREE.Mesh(mergedTips, makeMat(PALETTE.brassHi, { metalness: 0.7, roughness: 0.25, emissive: PALETTE.brass, emissiveIntensity: 0.7 })));
+      }
     }
   }
 
@@ -857,16 +895,15 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
       group.add(body);
 
       const bands = Math.min(3, Math.max(1, Math.ceil(bodyH / 1.05)));
+      const bandGeos = [];
       for (let b = 0; b < bands; b++) {
-        const band = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.33, 0.33, 0.044, 18, 1, true),
-          rowMat(item, isPlayer ? PALETTE.brassHi : PALETTE.brass, {
-            metalness: 0.85, roughness: 0.25, emissive: PALETTE.brass, emissiveIntensity: 0.35
-          })
-        );
-        band.position.y = 0.18 + bodyH * ((b + 1) / (bands + 1));
-        group.add(band);
+        const band = new THREE.CylinderGeometry(0.33, 0.33, 0.044, 18, 1, true);
+        band.translate(0, 0.18 + bodyH * ((b + 1) / (bands + 1)), 0);
+        bandGeos.push(band);
       }
+      addMergedMesh(group, item, isPlayer ? PALETTE.brassHi : PALETTE.brass, {
+        metalness: 0.85, roughness: 0.25, emissive: PALETTE.brass, emissiveIntensity: 0.35
+      }, bandGeos);
 
       const cap = new THREE.Mesh(
         new THREE.CylinderGeometry(0, 0.4, 0.4, 6),
@@ -1041,7 +1078,7 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
       addHaloTo(industry, 0x86b9e3, 0, 2.0, 0, 2.7, 0.35);
       const totalIncome = safeNum(production.rgo?.totalIncome) + safeNum(production.factories?.totalIncome);
       addLabel('Industry', fmtMoney(totalIncome), new THREE.Vector3(-4.4, 0.08 + 3.0, -2.35), { priority: 140 });
-      registerSectorPick(industry, 'production');
+      addPickBox(industry, 3.2, 3.4, 3.2, 0, 1.7, 0, { type: 'navigate', section: 'production' });
     }
 
     // Market field on the back-right.
@@ -1074,7 +1111,7 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
       });
       addHaloTo(field, PALETTE.brassHi, 0, 1.9, 0, 2.6, 0.35);
       addLabel('Markets', `${fmtQty(market.prices.length)} goods`, new THREE.Vector3(4.5, 0.08 + 2.85, -2.2), { priority: 150 });
-      registerSectorPick(field, 'prices');
+      addPickBox(field, 3.2, 3.2, 3.2, 0, 1.6, 0, { type: 'navigate', section: 'prices' });
     }
 
     // Society cluster on the front-right.
@@ -1112,7 +1149,7 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
       society.add(core);
       addHaloTo(society, 0x6fc2a8, 0, 1.1, 0, 2.4, 0.36);
       addLabel('Society', fmtQty(pops.total), new THREE.Vector3(4.4, 0.08 + 2.6, 2.5), { priority: 130 });
-      registerSectorPick(society, 'pops');
+      addPickBox(society, 3.0, 3.2, 3.0, 0, 1.6, 0, { type: 'navigate', section: 'pops' });
     }
   }
 
@@ -1148,6 +1185,8 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
     else if (section === 'pops') buildPops(economy, rows);
     else if (section === 'rankings') buildRankings(economy, rows);
     else buildOverview(economy);
+    measureLabels();
+    lastLabelAt = 0;
     needsRender = true;
   }
 
@@ -1176,6 +1215,8 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
       }
     }
     needsRender = true;
+    lastLabelAt = 0;
+    schedule();
   }
 
   function setChips(chips) {
@@ -1250,6 +1291,8 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
     controls.target.copy(target);
     controls.update();
     needsRender = true;
+    lastLabelAt = 0;
+    schedule();
   }
 
   function resize() {
@@ -1259,11 +1302,12 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
     if (w === lastWidth && h === lastHeight) return;
     lastWidth = w;
     lastHeight = h;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(pixelRatio);
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     needsRender = true;
+    schedule();
     if (!hasSized) {
       hasSized = true;
       if (lastSection) resetView(lastSection);
@@ -1315,16 +1359,65 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
     }
   }
 
-  function frame() {
-    if (disposed) return;
+  function applyPixelRatio() {
+    if (!lastWidth || !lastHeight) return;
+    renderer.setPixelRatio(pixelRatio);
+    renderer.setSize(lastWidth, lastHeight, false);
+    needsRender = true;
+  }
+
+  function schedule() {
+    if (disposed || raf) return;
     raf = requestAnimationFrame(frame);
-    if (!visible || !root.isConnected || document.hidden) return;
-    const changed = controls.update();
-    if (!needsRender && !changed && !controls.autoRotate) return;
+  }
+
+  function frame(now) {
+    raf = 0;
+    if (disposed) return;
+    if (!visible || !root.isConnected || document.hidden) {
+      lastFrameAt = 0;
+      return;
+    }
+    const activeDamping = !REDUCED_MOTION && lastInputAt > 0 && now - lastInputAt < 900;
+    if (!needsRender && !controls.autoRotate && !activeDamping) {
+      lastFrameAt = 0;
+      return;
+    }
+    controls.update();
+    // Adaptive resolution during auto-rotate: trade resolution for frame rate on slow GPUs.
+    if (controls.autoRotate && !REDUCED_MOTION && lastFrameAt) {
+      const delta = now - lastFrameAt;
+      if (delta > 4 && delta < 250) {
+        frameTimeSum += delta;
+        frameSamples += 1;
+        if (frameSamples >= 90) {
+          const avg = frameTimeSum / frameSamples;
+          if (avg > 28 && pixelRatio > 1) {
+            pixelRatio = Math.max(1, pixelRatio - 0.25);
+            applyPixelRatio();
+          } else if (avg < 17 && pixelRatio < maxPixelRatio) {
+            pixelRatio = Math.min(maxPixelRatio, pixelRatio + 0.1);
+            applyPixelRatio();
+          }
+          frameSamples = 0;
+          frameTimeSum = 0;
+        }
+      }
+    } else {
+      frameSamples = 0;
+      frameTimeSum = 0;
+    }
+    lastFrameAt = now;
     for (const billboard of billboards) billboard.quaternion.copy(camera.quaternion);
     needsRender = false;
     renderer.render(scene, camera);
-    layoutLabels();
+    if (!lastLabelAt || now - lastLabelAt >= 30) {
+      layoutLabels();
+      lastLabelAt = now;
+    }
+    if (controls.autoRotate || (lastInputAt > 0 && now - lastInputAt < 900)) {
+      schedule();
+    }
   }
 
   function pickAt(clientX, clientY) {
@@ -1390,6 +1483,8 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
     applyEmphasis(store.selected, store.hover);
     updateMeta(economy, section, rows);
     needsRender = true;
+    lastLabelAt = 0;
+    schedule();
   }
 
   function dispose() {
@@ -1409,20 +1504,30 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
   }
 
   // ---------- Interaction ----------
-  controls.addEventListener('change', () => { needsRender = true; });
+  function noteInput() {
+    lastInputAt = performance.now();
+    needsRender = true;
+    schedule();
+  }
+  controls.addEventListener('change', () => { schedule(); });
 
   rotateBtn.addEventListener('click', () => {
     controls.autoRotate = !controls.autoRotate;
     rotateBtn.setAttribute('aria-pressed', String(controls.autoRotate));
     needsRender = true;
+    lastLabelAt = 0;
+    schedule();
   });
   resetBtn.addEventListener('click', () => resetView(lastSection || 'overview'));
 
+  canvas.addEventListener('wheel', noteInput, { passive: true, signal: abort.signal });
   canvas.addEventListener('pointerdown', event => {
+    noteInput();
     if (event.button !== 0) { pointerDown = null; return; }
     pointerDown = { x: event.clientX, y: event.clientY, time: performance.now(), moved: false };
   }, { signal: abort.signal });
   canvas.addEventListener('pointermove', event => {
+    if (pointerDown) noteInput();
     if (pointerDown && (event.buttons || Math.hypot(event.clientX - pointerDown.x, event.clientY - pointerDown.y) > 4)) {
       pointerDown.moved = true;
       return;
@@ -1430,6 +1535,7 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
     throttledHover(event.clientX, event.clientY);
   }, { signal: abort.signal });
   canvas.addEventListener('pointerup', event => {
+    noteInput();
     const down = pointerDown;
     pointerDown = null;
     if (!down || down.moved || event.button !== 0) return;
@@ -1446,17 +1552,48 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
     if (currentHover != null) hoverRow(null);
   }, { signal: abort.signal });
 
-  const resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(resize) : null;
+  const resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { resize(); schedule(); }) : null;
   resizeObserver?.observe(view);
   const observer = typeof IntersectionObserver === 'function'
     ? new IntersectionObserver(entries => {
         visible = entries.some(entry => entry.isIntersecting);
-        if (visible) needsRender = true;
+        if (visible) {
+          needsRender = true;
+          schedule();
+        } else if (raf) {
+          cancelAnimationFrame(raf);
+          raf = 0;
+          lastFrameAt = 0;
+        }
       }, { rootMargin: '80px' })
     : null;
   observer?.observe(root);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      if (visible) {
+        needsRender = true;
+        schedule();
+      }
+    } else if (raf) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+      lastFrameAt = 0;
+    }
+  }, { signal: abort.signal });
 
-  raf = requestAnimationFrame(frame);
+  schedule();
 
-  return { element: root, update, dispose, resize };
+  function stats() {
+    return {
+      drawCalls: renderer.info.render.calls,
+      triangles: renderer.info.render.triangles,
+      pixelRatio,
+      visible,
+      running: !!raf,
+      autoRotate: controls.autoRotate,
+      labels: labels.filter(label => !label.el.hidden).length
+    };
+  }
+
+  return { element: root, update, dispose, resize, stats };
 }

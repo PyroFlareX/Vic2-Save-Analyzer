@@ -120,6 +120,16 @@ async function main() {
   assert.equal(exampleEcon.production.factories.count, 36, 'example factory count');
   assert.equal(exampleEcon.player, 'SWI', 'example economy player tag');
   const exampleCountries = exampleEcon.countries;
+  const exampleCattle = exampleEcon.market.prices.find(price => price.good === 'cattle');
+  assert.ok(exampleCattle, 'example cattle market price');
+  near(exampleCattle.demand, 599995250.17365, 'example cattle standing demand', 0.01);
+  near(exampleCattle.realDemand, 139201.26257, 'example cattle real demand', 0.01);
+  assert.ok(exampleCattle.demand > exampleCattle.realDemand * 1000, 'example PUIR World Bank demand inflates RGO demand');
+  const examplePrecious = exampleEcon.market.prices.find(price => price.good === 'precious_metal');
+  assert.ok(examplePrecious, 'example precious_metal market price');
+  near(examplePrecious.price, 10, 'example precious metal price');
+  near(examplePrecious.demand, 1, 'example precious metal demand');
+  near(examplePrecious.realDemand, 1, 'example precious metal real demand');
   const exampleTags = Object.keys(exampleCountries);
   assert.equal(exampleTags.length, 309, 'example country count');
   assert.deepEqual(exampleTags, exampleTags.slice().sort(), 'example country tags sorted');
@@ -202,6 +212,7 @@ async function main() {
   near(coal.supply, 200, 'coal supply');
   near(coal.worldPool, 90, 'coal worldPool');
   near(coal.demand, 0, 'coal demand default');
+  near(coal.realDemand, 0, 'coal realDemand default');
   near(coal.sold, 0, 'coal sold default');
   near(coal.worldSold, 0, 'coal worldSold default');
   near(coal.playerBalance, 0, 'coal playerBalance default');

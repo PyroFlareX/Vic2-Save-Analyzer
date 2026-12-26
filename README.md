@@ -38,6 +38,8 @@ A **country-tag selector covers every tag** found in the save, with the player's
 
 The observatory is interactive: orbit, zoom, and click to select or navigate. The **Table (3D) / Ledger (2D)** switch works in both the wars and economy views: Ledger (2D) hides the 3D observatory and stacks the panels so the tables are easier to scan. Without WebGL2, the app starts in 2D mode and charts are shown instead.
 
+The 3D observatory is tuned for laptop GPUs and high-DPI screens: the render loop sleeps when idle (and while the page/tab is hidden or scrolled away) and resumes on input or auto-rotate, repeated geometries are merged into single draw calls (population tiers/bands, province markers, factory tiers/windows, ranking bands, price baselines), pick targets are invisible boxes rather than drawn meshes, labels are measured in one layout pass, high-DPI displays skip MSAA, and resolution adapts automatically when auto-rotate frames run slow.
+
 #### PUIR mod support
 
 Tick **PUIR mod support** in the Economy panel to enable analysis for save markers from **[nurse_reno's IGoR_puir](https://github.com/Nurse-Reno/IGoR_puir)**, a common Victoria 2 multiplayer mod. The checkbox is opt-in and does not modify the save. When PUIR markers are detected, the app:
@@ -46,9 +48,14 @@ Tick **PUIR mod support** in the Economy panel to enable analysis for save marke
 - Excludes PUIR's ghostland utility tags from **Rankings** while the checkbox is on, and explains the exclusion above the ranking table.
 - Adds a **PUIR mod analysis** card to the Overview with the detected host nation, World Bank, Ghost Country, flag counts, global flags and PUIR assumptions/features.
 - Counts **factory funding injections** across the save: factories with active `injected_money` / `injected_days` schedules, how many are active, which tags hold them and the total money still scheduled to be paid.
+- Identifies the **World Bank money pump**: LCT's `precious_metal` RGO (directly converted to money), its `world_bank_factory` buildings (8 from the setup event plus any extra from the host's Restart Bank Construction decision), and its treasury.
+- Distinguishes **standing World Bank demand from real demand** in the market. PUIR's standing RGO purchase orders inflate the save's `demand` field for raw goods; the Prices dossier shows both the raw market demand and Victoria 2's `real_demand` value so RGO price analysis isn't misled by the bank's buy orders.
+- Marks **`precious_metal` as a money good** (not traded as a normal good; fixed price, output minted directly into money) and excludes it from top market movers.
+- Adds section-specific notes: RGO income support from World Bank purchases and bank factory/precious-metal production under Production, immigrant-nation rotation/reduced emigration/faster assimilation for `new_world_nation` tags under Population, and utility-tag qualification for Ghost Country/World Bank.
+- Adds a Rankings caveat line noting that day-one grants inflate treasuries, World Bank RGO purchases support RGO income, and new-world immigration shapes Americas populations.
 - Surfaces known PUIR flags (`ghostland`, `world_bank_off`, `showing_host_decisions`, `host_nation`, `deny_grant`, `new_world_nation`, regional immigrant flags, `day_one_grants`, `host_nation_picked`, `host_flag_tagmove`, `canals`, etc.) and all flags on the selected tag in the dossier.
 
-The PUIR notes shown in the card reflect the mod's documented assumptions: the World Bank replaces gold and buys excess RGO goods to inject money, `world_bank_factory` buildings produce `precious_metal`, Liechtenstein (LCT) is the World Bank tag, the Host Nation holds host decisions and its Give Host Money decision adds £2,147,483 to LCT's treasury per use, player grants use a 7-day cooldown and can be declined with `deny_grant`, and PUIR immigration rotates monthly between North and South America. With the checkbox off, the app treats the save as a generic Victoria 2 save.
+The PUIR notes shown in the card reflect the mod's documented assumptions: the World Bank replaces gold and buys excess RGO goods to inject money, `world_bank_factory` buildings consume `precious_metal` and mint it directly into money, Liechtenstein (LCT) is the World Bank tag with its precious-metal RGO as the money pump, the Host Nation holds host decisions and its Give Host Money decision adds £2,147,483 to LCT's treasury per use, player grants use a 7-day cooldown and can be declined with `deny_grant`, and PUIR immigration rotates monthly between North and South America. With the checkbox off, the app treats the save as a generic Victoria 2 save.
 
 ## 🚀 Quick start
 
@@ -109,7 +116,7 @@ The parser in [`tools/vic2-parser/`](tools/vic2-parser/) is Rust with **no exter
 
 - reads **UTF-8** saves and falls back to **Windows-1252**
 - extracts active and previous wars, their battles and units, the save date and player tag
-- extracts global market prices and economic data for **every country tag**, including global and country flags and factory funding injection fields (`injected_money`, `injected_days`)
+- extracts global market prices and economic data for **every country tag**, including global and country flags, factory funding injection fields (`injected_money`, `injected_days`), and the market's standing `demand` alongside Victoria 2's `real_demand`
 
 The site itself is plain HTML, CSS and JavaScript modules, served by [Cloudflare Workers Static Assets](https://developers.cloudflare.com/workers/static-assets/). It has no bundling step.
 
@@ -193,7 +200,7 @@ npm run deploy
 - **The example needs `DecompressionStream`.** In a browser without it, open a local `.v2` file instead.
 - **No cloud upload or storage.** Everything happens in the browser.
 - **The 3D views need WebGL2.** Both the War Cabinet and the economy observatory offer a 2D mode through the **Table (3D) / Ledger (2D)** switch; without WebGL2 the app starts in 2D mode and charts are shown instead.
-- **PUIR support is marker-based.** The optional PUIR checkbox interprets tags, flags, buildings and `injected_money` fields present in the save from [nurse_reno's IGoR_puir](https://github.com/Nurse-Reno/IGoR_puir). It does not load the mod, and it cannot count host-decision clicks (such as Give Host Money) that the save does not record.
+- **PUIR support is marker-based.** The optional PUIR checkbox interprets tags, flags, buildings, market `real_demand` and `injected_money` fields present in the save from [nurse_reno's IGoR_puir](https://github.com/Nurse-Reno/IGoR_puir). It does not load the mod, and it cannot count host-decision clicks (such as Give Host Money) that the save does not record.
 
 ## 🏺 Legacy C++ desktop app
 

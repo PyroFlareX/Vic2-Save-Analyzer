@@ -214,6 +214,9 @@ async function main() {
     await page.waitForSelector('.econ-observatory canvas', { state: 'visible' });
     await page.waitForFunction(() => [...document.querySelectorAll('.econ-3d-label:not([hidden])')]
       .some(el => /Treasury/.test(el.textContent)));
+    await page.waitForFunction(() => window.__vic2.economy3d && window.__vic2.economy3d.stats().drawCalls > 0);
+    const overviewStats = await page.evaluate(() => window.__vic2.economy3d.stats());
+    assert.ok(overviewStats.drawCalls <= 100, `economy overview draw calls in budget (${overviewStats.drawCalls})`);
     assert.match(await page.innerText('#economy-dashboard'), /7,776,801/);
     assert.match(await page.innerText('.econ-obs-title'), /Economic Observatory/);
 
@@ -240,6 +243,11 @@ async function main() {
     assert.match(puirCardText, /LCT/);
     assert.match(puirCardText, /Liechtenstein/);
     assert.match(puirCardText, /10 world_bank_factory/);
+    assert.match(puirCardText, /2 extra via Restart Bank Construction/);
+    assert.match(puirCardText, /Precious-metal RGO/i);
+    assert.match(puirCardText, /653,594,971/);
+    assert.match(puirCardText, /World Bank RGO demand/i);
+    assert.match(puirCardText, /18 RGO goods/);
     assert.match(puirCardText, /Ghost Country/i);
     assert.match(puirCardText, /GHO/);
     assert.match(puirCardText, /Host nation/i);
@@ -279,6 +287,61 @@ async function main() {
     const lctDossierText = await page.innerText('#dossier');
     assert.match(lctDossierText, /World Bank factories/i);
     assert.match(lctDossierText, /10/);
+    assert.match(lctDossierText, /2 via Restart Bank Construction/);
+    assert.match(lctDossierText, /Precious-metal RGO/i);
+    assert.match(lctDossierText, /Excluded \(PUIR utility tag\)/);
+
+    // Selected-tag overview facts must follow the selector, not stay on the player's rank.
+    await page.selectOption('#econ-tag', 'ANH');
+    await page.waitForFunction(() => window.__vic2.store.economyTag === 'ANH');
+    await page.waitForFunction(() => /WORLD RANK[\s\S]*?#\d+ of 30[79]/i.test(document.querySelector('#dossier')?.innerText || ''));
+    const anhDossier = await page.innerText('#dossier');
+    assert.match(anhDossier, /£26,002/, 'ANH treasury in dossier');
+    assert.match(anhDossier, /World rank/i);
+    const anhRankMatch = /WORLD RANK[\s\S]*?#(\d+) of (30[79])/i.exec(anhDossier);
+    assert.ok(anhRankMatch, 'ANH world rank present');
+    assert.notEqual(anhRankMatch[1], '14', 'player rank does not leak into selected-tag dossier');
+
+    // PUIR market distortion: RGO demand includes the World Bank standing order; real demand is separate.
+    await page.click('#econ-tab-prices');
+    await page.waitForFunction(() => window.__vic2.store.route.section === 'prices');
+    await page.waitForFunction(() => /18 raw goods/.test(document.querySelector('#econ-puir-context')?.textContent || ''));
+    const priceContext = await page.innerText('#econ-puir-context');
+    assert.match(priceContext, /World Bank buys excess RGO goods/i);
+    assert.match(priceContext, /Precious metal is Victoria II's money good/i);
+    await page.fill('#econ-search', 'cattle');
+    await page.waitForFunction(() => document.querySelectorAll('#econ-rows .econ-row').length === 1);
+    await page.click('#econ-rows .econ-row');
+    await page.waitForFunction(() => /Cattle/i.test(document.querySelector('#dossier-title')?.textContent || ''));
+    const cattleDossier = await page.innerText('#dossier');
+    assert.match(cattleDossier, /599,995,250/, 'standing RGO demand shown');
+    assert.match(cattleDossier, /Real demand/i);
+    assert.match(cattleDossier, /139,201/, 'real RGO demand shown');
+    assert.match(cattleDossier, /World Bank standing purchases inflate market demand/i);
+    await page.fill('#econ-search', 'precious');
+    await page.waitForFunction(() => document.querySelectorAll('#econ-rows .econ-row').length === 1);
+    await page.click('#econ-rows .econ-row');
+    await page.waitForFunction(() => /Precious Metal/i.test(document.querySelector('#dossier-title')?.textContent || ''));
+    const preciousDossier = await page.innerText('#dossier');
+    assert.match(preciousDossier, /Money good/i);
+    assert.match(preciousDossier, /not traded as a normal good/i);
+    await page.fill('#econ-search', '');
+
+    // Production context for LCT and immigration context for a new-world tag.
+    await page.selectOption('#econ-tag', 'LCT');
+    await page.waitForFunction(() => window.__vic2.store.economyTag === 'LCT');
+    await page.click('#econ-tab-production');
+    await page.waitForFunction(() => window.__vic2.store.route.section === 'production');
+    await page.waitForFunction(() => /World Bank \(LCT\) runs 10 world_bank_factory/.test(document.querySelector('#econ-puir-context')?.textContent || ''));
+    const lctProductionContext = await page.innerText('#econ-puir-context');
+    assert.match(lctProductionContext, /653,594,971/, 'precious-metal RGO money pump income');
+    assert.match(lctProductionContext, /precious metal is minted directly into money/i);
+    await page.selectOption('#econ-tag', 'USA');
+    await page.waitForFunction(() => window.__vic2.store.economyTag === 'USA');
+    await page.click('#econ-tab-pops');
+    await page.waitForFunction(() => window.__vic2.store.route.section === 'pops');
+    await page.waitForFunction(() => /new_world_nation tags receive rotating monthly/.test(document.querySelector('#econ-puir-context')?.textContent || ''));
+    assert.match(await page.innerText('#econ-puir-context'), /PUIR immigration/i);
 
     await page.click('#econ-tab-rankings');
     await page.waitForFunction(() =>
@@ -292,6 +355,10 @@ async function main() {
       'PUIR utility tags excluded from rankings');
     const rankPuirNote = await page.innerText('#econ-rank-puir-note');
     assert.match(rankPuirNote, /PUIR utility tags excluded: GHO, LCT/);
+    const rankPuirCaveat = await page.innerText('#econ-rank-puir-caveat');
+    assert.match(rankPuirCaveat, /day-one grants inflate treasury/i);
+    assert.match(rankPuirCaveat, /World Bank RGO purchases support RGO income/i);
+    assert.match(rankPuirCaveat, /rotating Americas immigration/i);
     assert.match(await page.innerText('#econ-rank-controls'), /307 of 307/);
     await page.uncheck('#econ-puir');
     await page.waitForFunction(() =>
