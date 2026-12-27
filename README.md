@@ -118,7 +118,7 @@ The parser in [`tools/vic2-parser/`](tools/vic2-parser/) is Rust with **no exter
 - extracts active and previous wars, their battles and units, the save date and player tag
 - extracts global market prices and economic data for **every country tag**, including global and country flags, factory funding injection fields (`injected_money`, `injected_days`), and the market's standing `demand` alongside Victoria 2's `real_demand`
 
-The site itself is plain HTML, CSS and JavaScript modules, served by [Cloudflare Workers Static Assets](https://developers.cloudflare.com/workers/static-assets/). It has no bundling step.
+The site itself is plain HTML, CSS and JavaScript modules, served by [Cloudflare Workers Static Assets](https://developers.cloudflare.com/workers/static-assets/). It has no bundling step. On the production domain it loads Cloudflare Web Analytics (cookieless pageview and Core Web Vitals measurements, reusing the `thelongcentury.com` site tag); local development and tests never request it, and save contents stay in the browser.
 
 ## 📁 Repository layout
 
@@ -198,7 +198,7 @@ npm run deploy
 - **Land casualties and naval losses are separate** figures.
 - **Extract compressed saves first.** Your own files must be plain-text `.v2`; only the built-in example is decompressed by the app.
 - **The example needs `DecompressionStream`.** In a browser without it, open a local `.v2` file instead.
-- **No cloud upload or storage.** Everything happens in the browser.
+- **No save upload or storage.** Saves are parsed only in the browser. The production host loads Cloudflare Web Analytics for cookieless pageview metrics.
 - **The 3D views need WebGL2.** Both the War Cabinet and the economy observatory offer a 2D mode through the **Table (3D) / Ledger (2D)** switch; without WebGL2 the app starts in 2D mode and charts are shown instead.
 - **PUIR support is marker-based.** The optional PUIR checkbox interprets tags, flags, buildings, market `real_demand` and `injected_money` fields present in the save from [nurse_reno's IGoR_puir](https://github.com/Nurse-Reno/IGoR_puir). It does not load the mod, and it cannot count host-decision clicks (such as Give Host Money) that the save does not record.
 

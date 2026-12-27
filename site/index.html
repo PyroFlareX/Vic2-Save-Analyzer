@@ -9,6 +9,16 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./panels.css">
+  <script>
+    // Cloudflare Web Analytics: reuse the thelongcentury.com site token (same apex host).
+    if (/(^|\.)thelongcentury\.com$/.test(location.hostname)) {
+      var beacon = document.createElement('script');
+      beacon.defer = true;
+      beacon.src = 'https://static.cloudflareinsights.com/beacon.min.js';
+      beacon.setAttribute('data-cf-beacon', '{"token": "56ee00ad33b14b78a55938c0c6132f37"}');
+      document.head.appendChild(beacon);
+    }
+  </script>
 </head>
 <body data-view="load" data-mode="3d" data-tab="list" data-sheet="split">
   <header>
