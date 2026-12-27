@@ -50,6 +50,8 @@ body>header { height:56px; border-bottom:1px solid #745931; box-shadow:0 3px 16p
 #more,#back,#tabs,[data-view=load] #open-save { display:none }
 #notice { flex:none; background:#392c19; font-size:15px; padding:4px 12px; text-align:center; color:var(--brass-hi) }
 #restore { margin-left:6px; font-size:14px; padding:3px 8px }
+#share-result { flex:none; background:#1c2921; border-bottom:1px solid #4a3d2b; font-size:14px; padding:4px 12px; text-align:center; color:var(--paper); overflow-wrap:anywhere }
+#share-result a { color:var(--brass-hi); text-decoration:underline }
 footer { height:28px; justify-content:space-between; color:var(--paper-dim); font-size:14px; border-top:1px solid var(--line) }
 footer span:first-child { flex:none }
 main { flex:1; min-height:0; position:relative; isolation:isolate; background:radial-gradient(ellipse at 48% 30%,#294137,#11221e 60%,#10100e); overflow:hidden }

@@ -6,7 +6,7 @@
 
 ### [▶ Launch the analyzer](https://vic2save.thelongcentury.com)
 
-Parsed locally · Saves stay on your device · No installation
+Parsed locally · Raw saves stay on your device · Optional share links · No installation
 
 [Highlights](#-highlights) · [Quick start](#-quick-start) · [How it works](#-how-it-works) · [Development](#-development) · [Limitations](#-limitations) · [Legacy desktop app](#-legacy-c-desktop-app)
 
@@ -14,7 +14,7 @@ Parsed locally · Saves stay on your device · No installation
 
 ---
 
-Drop a `.v2` save onto the page to explore its wars, battles and armies, then switch to the economy and compare any country in the world. A Rust parser compiled to WebAssembly does the reading on your own machine, so your save never leaves it.
+Drop a `.v2` save onto the page to explore its wars, battles and armies, then switch to the economy and compare any country in the world. A Rust parser compiled to WebAssembly does the reading on your own machine, so the raw `.v2` save never leaves it. An optional **Share link** uploads only a compressed snapshot of the parsed analysis.
 
 ## ✨ Highlights
 
@@ -64,6 +64,7 @@ The PUIR notes shown in the card reflect the mod's documented assumptions: the W
 1. Open **[vic2save.thelongcentury.com](https://vic2save.thelongcentury.com)**.
 2. Drop an extracted `.v2` save on the page, choose one with **Choose save**, or press **Load example save**.
 3. Use the **Wars / Economy** switch to move between the two views.
+4. After loading a save, click **Share link** in the header actions to copy a short link that opens the same analysis.
 
 > [!TIP]
 > The example is a late-game Switzerland campaign (November 1907) with **212 wars, 1,521 battles** and full economy data. It is about 6.5 MiB to download and about 42 MiB once your browser decompresses it.
@@ -100,6 +101,19 @@ The app must be served over HTTP(S); opening `index.html` directly from disk wil
 | `/` / `?` | Search wars / show help |
 | Arrow keys on the focused table | Pan |
 | `Q` `E` / `+` `−` / `0` | Rotate / zoom / reset view |
+
+## 🔗 Share links
+
+After loading a save, the **Share link** button creates a short URL such as `https://vic2save.thelongcentury.com/#/share/<id>`. The link preserves the current view, economy tag, PUIR mode, sorting, and selected row.
+
+How it stays within the static-site model:
+
+- Cloudflare static assets are read-only and cannot accept uploads, so raw save bytes are never sent to the server and cannot be embedded in a URL (a compressed save is megabytes and still too large for a practical URL).
+- Clicking **Share link** is opt-in. The browser gzip-compresses a snapshot of the **parsed analysis** (wars, battles, market, countries, flags, and economy data), uploads it to the Worker’s `/api/share` endpoint, and stores it in Cloudflare KV for **7 days** under a random ID.
+- The recipient fetches `/api/share/<id>`, decompresses the snapshot, and rebuilds the full analysis without the original `.v2` file. The raw save stays on the sender’s device.
+- The Worker enforces an 8 MiB compressed-payload cap, validates ID format, and returns `404` for missing or expired links.
+
+If you need recipients to download the original `.v2` save bytes, that is a separate storage feature (for example R2) with different privacy and retention implications; it is not implemented here.
 
 ## 🔍 How it works
 
@@ -198,7 +212,7 @@ npm run deploy
 - **Land casualties and naval losses are separate** figures.
 - **Extract compressed saves first.** Your own files must be plain-text `.v2`; only the built-in example is decompressed by the app.
 - **The example needs `DecompressionStream`.** In a browser without it, open a local `.v2` file instead.
-- **No save upload or storage.** Saves are parsed only in the browser. The production host loads Cloudflare Web Analytics for cookieless pageview metrics.
+- **Raw saves are never uploaded.** Saves are parsed only in the browser. Optional **Share link** uploads a gzip-compressed parsed-analysis snapshot (not the `.v2` file) to Cloudflare KV under a random link ID, stored for 7 days; the recipient reconstructs the analysis from that snapshot. The production host loads Cloudflare Web Analytics for cookieless pageview metrics.
 - **The 3D views need WebGL2.** Both the War Cabinet and the economy observatory offer a 2D mode through the **Table (3D) / Ledger (2D)** switch; without WebGL2 the app starts in 2D mode and charts are shown instead.
 - **PUIR support is marker-based.** The optional PUIR checkbox interprets tags, flags, buildings, market `real_demand` and `injected_money` fields present in the save from [nurse_reno's IGoR_puir](https://github.com/Nurse-Reno/IGoR_puir). It does not load the mod, and it cannot count host-decision clicks (such as Give Host Money) that the save does not record.
 

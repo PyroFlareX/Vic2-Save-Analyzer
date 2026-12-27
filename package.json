@@ -4,7 +4,7 @@
   "private": true,
   "description": "Browser-based Victoria 2 save analyzer (static site on Cloudflare Workers)",
   "scripts": {
-    "test": "node tests/parser.test.js",
+    "test": "node tests/parser.test.js && node tests/share-worker.test.js",
     "test:ui": "node tests/ui-smoke.mjs",
     "build:wasm": "cargo build --manifest-path tools/vic2-parser/Cargo.toml --target wasm32-unknown-unknown --release && cp tools/vic2-parser/target/wasm32-unknown-unknown/release/vic2_parser.wasm site/parser.wasm",
     "serve": "python3 -m http.server 8765 -d site",

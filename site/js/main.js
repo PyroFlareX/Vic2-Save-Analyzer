@@ -1,15 +1,17 @@
 import { buildModel, rowsFor } from './model.js';
 import { createPanels } from './views/panels.js';
-import { economySection, defaultEconomySort } from './economyModel.js';
+import { economySection, economySortOptions, defaultEconomySort } from './economyModel.js';
 
 const $ = selector => document.querySelector(selector);
 const { body } = document;
 const canvas = $('canvas');
 const parser = window.Vic2Parser;
 const controls = ['#choose', '#sample', '#file-input'].map($);
+const shareButton = $('#share-link');
+const shareBanner = $('#share-result');
 const defaults = { filter: 'all', query: '', hideEmpty: false, sort: 'recorded', warSort: 'recorded', reverse: false, warsReverse: false, battlesReverse: false, scale: 'sqrt', economyQuery: '', economySort: 'price', economyReverse: false, economyTag: '', puirMode: false };
-const store = { ...defaults, model: null, fileName: '', route: { view: 'load' }, selected: null, hover: null, rows: [], mode: '3d' };
-let stage, loading = false, ready = false, modeRequest = 0;
+const store = { ...defaults, model: null, fileName: '', source: null, route: { view: 'load' }, selected: null, hover: null, rows: [], mode: '3d' };
+let stage, loading = false, ready = false, modeRequest = 0, pendingShareState = null;
 let economy3d = null, economy3dModule = null, economy3dFailed = false, webgl2Available = null;
 try { if (localStorage.getItem('vic2-mode') === '2d') store.mode = '2d'; } catch { /* Storage is optional. */ }
 if (new URLSearchParams(location.search).has('debug')) {
@@ -172,6 +174,26 @@ function change(patch) {
   if (store.route.view !== 'economy') stage?.sync(store);
 }
 
+function shareRouteId() {
+  const match = /^#\/share\/([A-Za-z0-9_-]{12,32})$/.exec(location.hash);
+  return match ? match[1] : null;
+}
+function routeHash(route) {
+  if (!route || typeof route !== 'object') return '#/wars';
+  if (route.view === 'economy') {
+    const section = ['overview', 'rankings', 'prices', 'production', 'pops'].includes(route.section)
+      ? route.section : 'overview';
+    return economySection(section).hash;
+  }
+  if (route.view === 'war' && /^\d+$/.test(route.w) && store.model?.wars[route.w]) {
+    return `#/war/${route.w}`;
+  }
+  if (route.view === 'battle' && /^\d+$/.test(route.w) && store.model?.wars[route.w] &&
+      /^\d+$/.test(route.b) && store.model.wars[route.w].battles[route.b]) {
+    return `#/war/${route.w}/battle/${route.b}`;
+  }
+  return '#/wars';
+}
 function parseRoute() {
   const [, level, wi, sublevel, bi] = location.hash.split('/');
   if (!store.model || level === 'load') return { view: 'load' };
@@ -205,11 +227,18 @@ function up() {
   if (parent) location.hash = parent[1];
 }
 function renderRoute() {
+  const sharedId = shareRouteId();
+  if (sharedId && ready && !loading) {
+    loadShare(sharedId);
+    return;
+  }
   const old = store.route;
+  const sharedState = old.view === 'load' ? pendingShareState : null;
+  pendingShareState = null;
   const route = parseRoute();
   const links = trail(route);
   const [name, hash] = links.at(-1);
-  if (hash !== location.hash) history.replaceState(null, '', hash);
+  if (hash !== location.hash && !(sharedId && !store.model)) history.replaceState(null, '', hash);
   document.title = `${name} · Vic2 War Cabinet`;
   $('#wars-nav').setAttribute('aria-pressed', ['wars', 'war', 'battle'].includes(route.view) ? 'true' : 'false');
   $('#economy-nav').setAttribute('aria-pressed', route.view === 'economy' ? 'true' : 'false');
@@ -234,18 +263,19 @@ function renderRoute() {
   else delete body.dataset.economySection;
   store.route = route;
   if (route.view === 'economy') {
-    if (old.view !== 'economy') store.economyTag = store.model?.player || '';
+    if (old.view !== 'economy') store.economyTag = sharedState?.economyTag || store.model?.player || '';
     if (old.view !== 'economy' || old.section !== route.section) {
-      store.selected = null;
+      store.selected = sharedState?.selected ?? null;
       store.economyQuery = '';
-      store.economySort = defaultEconomySort(route.section);
-      store.economyReverse = false;
+      store.economySort = sharedState?.economySort && economySortOptions(route.section).some(o => o.value === sharedState.economySort)
+        ? sharedState.economySort : defaultEconomySort(route.section);
+      store.economyReverse = sharedState ? !!sharedState.economyReverse : false;
     }
     store.hover = null;
     store.reverse = store.economyReverse;
   } else {
     store.hover = null;
-    store.selected = route.view === 'wars' ? old.w ?? null : route.view === 'war' && old.w === route.w ? old.b ?? null : route.b ?? null;
+    store.selected = sharedState?.selected ?? (route.view === 'wars' ? old.w ?? null : route.view === 'war' && old.w === route.w ? old.b ?? null : route.b ?? null);
     store.reverse = route.view === 'wars' ? store.warsReverse : store.battlesReverse;
   }
   const load = route.view === 'load';
@@ -255,6 +285,7 @@ function renderRoute() {
     ? 'Economy dashboard'
     : `${name} · interactive 3D ${route.view === 'battle' ? 'army formations' : 'table'}`);
   store.rows = load ? [] : rowsFor(store);
+  if (!load && store.selected != null && !store.rows.some(row => row.i === store.selected)) store.selected = null;
   $('#panels').hidden = load;
   if (!load) {
     $('#panels').scrollTop = $('#dossier').scrollTop = $('#ledger').scrollTop = 0;
@@ -328,20 +359,106 @@ function status(text, kind = '') {
   $('#message').className = kind;
   $('#message').textContent = text;
   for (const element of controls) element.disabled = !ready || loading;
+  shareButton.disabled = !ready || loading || !store.model || !store.source;
 }
 const EXAMPLE_FILE = 'mp_Switzerland1907_11_15.v2';
 const EXAMPLE_URL = './example.v2.gz';
 async function gunzipBytes(bytes) {
   if (typeof DecompressionStream === 'undefined') {
-    throw new Error('This browser cannot decompress the example save. Open a local .v2 file instead.');
+    throw new Error('This browser cannot decompress compressed save data. Open a local .v2 file instead.');
   }
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
   return new Response(stream).arrayBuffer();
+}
+async function gzipBytes(bytes) {
+  if (typeof CompressionStream === 'undefined') {
+    throw new Error('This browser cannot compress share data.');
+  }
+  const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'));
+  return new Response(stream).arrayBuffer();
+}
+function showLoaded(model, fileName, source) {
+  const summary = `${fileName} · ${model.totals.wars} wars · ${model.totals.battles} battles`;
+  $('#summary').textContent = summary;
+  $('#save-info').textContent = [model.player, model.date === '1.1.1' ? 'Unknown' : parser.formatDate(model.date)].filter(Boolean).join(' · ');
+  $('#resume').textContent = `Return to ${fileName}`;
+  $('#resume').hidden = false;
+  announce(summary);
+  store.source = source;
+}
+async function loadShare(shareId) {
+  if (!ready || loading) return;
+  loading = true;
+  destroyEconomy3d();
+  shareButton.disabled = true;
+  shareButton.textContent = 'Share link';
+  shareBanner.hidden = true;
+  shareBanner.replaceChildren();
+  status('Loading shared analysis…', 'reading');
+  try {
+    const response = await fetch(`./api/share/${encodeURIComponent(shareId)}`);
+    if (!response.ok) {
+      let message = `Shared link not found or expired (HTTP ${response.status}).`;
+      try {
+        const detail = await response.json();
+        if (detail?.error) message = detail.error;
+      } catch { /* Response is not JSON. */ }
+      throw new Error(message);
+    }
+    let bytes = await response.arrayBuffer();
+    const head = new Uint8Array(bytes, 0, Math.min(2, bytes.byteLength));
+    if (head.length === 2 && head[0] === 0x1f && head[1] === 0x8b) {
+      status('Decompressing shared analysis…', 'reading');
+      await frame();
+      bytes = await gunzipBytes(bytes);
+    }
+    await frame();
+    const payload = JSON.parse(new TextDecoder().decode(bytes));
+    if (!payload || payload.version !== 1 || !payload.parsed || typeof payload.parsed !== 'object') {
+      throw new Error('This shared link does not contain a valid analysis snapshot.');
+    }
+    status('Rebuilding shared analysis…', 'reading');
+    await frame();
+    const model = buildModel(payload.parsed);
+    if (!model.wars.length && !model.date) {
+      throw new Error('Shared link does not contain a Victoria II save analysis.');
+    }
+    const fileName = typeof payload.fileName === 'string' && payload.fileName.trim()
+      ? payload.fileName : 'shared-save.v2';
+    Object.assign(store, defaults, {
+      model, fileName, source: payload.parsed, route: { view: 'load' }, selected: null, hover: null,
+      puirMode: !!payload.puirMode,
+      economyTag: typeof payload.economyTag === 'string' ? payload.economyTag : '',
+    });
+    pendingShareState = {
+      economyTag: typeof payload.economyTag === 'string' ? payload.economyTag : '',
+      economySort: typeof payload.economySort === 'string' ? payload.economySort : undefined,
+      economyReverse: !!payload.economyReverse,
+      selected: payload.selected ?? null,
+    };
+    showLoaded(model, fileName, payload.parsed);
+    loading = false;
+    status('');
+    const target = routeHash(payload.route || { view: 'wars' });
+    if (location.hash === target) renderRoute();
+    else location.hash = target;
+  } catch (error) {
+    loading = false;
+    history.replaceState(null, '', '#/load');
+    status(error.message, 'error');
+    shareButton.disabled = true;
+    renderRoute();
+  }
 }
 async function load(file) {
   if (!ready || loading) return;
   loading = true;
   destroyEconomy3d();
+  shareButton.disabled = true;
+  shareButton.textContent = 'Share link';
+  shareBanner.hidden = true;
+  shareBanner.replaceChildren();
+  pendingShareState = null;
   if (store.route.view !== 'load') location.hash = '#/load';
   const fileName = file?.name ?? EXAMPLE_FILE;
   status(file ? `Reading ${(file.size / 1e6).toFixed(1)} MB…` : 'Fetching example save…', 'reading');
@@ -363,25 +480,84 @@ async function load(file) {
     }
     status('Parsing…', 'reading');
     await frame();
-    const start = performance.now();
-    const model = buildModel(parser.parseSaveBytes(bytes));
+    const parsed = parser.parseSaveBytes(bytes);
+    const model = buildModel(parsed);
     if (!model.wars.length && !model.date) throw new Error('Not a Victoria II save. Choose a plain-text .v2 file. Compressed saves must be extracted first.');
-    const ms = Math.round(performance.now() - start);
-    Object.assign(store, defaults, { model, fileName, route: { view: 'load' }, selected: null, hover: null });
-    const summary = `${fileName} · ${model.totals.wars} wars · ${model.totals.battles} battles · ${ms} ms`;
-    $('#summary').textContent = summary;
-    $('#save-info').textContent = [model.player, model.date === '1.1.1' ? 'Unknown' : parser.formatDate(model.date)].filter(Boolean).join(' · ');
-    $('#resume').textContent = `Return to ${fileName}`;
-    $('#resume').hidden = false;
+    Object.assign(store, defaults, { model, fileName, source: parsed, route: { view: 'load' }, selected: null, hover: null });
+    showLoaded(model, fileName, parsed);
     loading = false;
     status('');
-    announce(summary);
     if (location.hash === '#/wars') renderRoute();
     else location.hash = '#/wars';
   } catch (error) {
     loading = false;
     location.hash = '#/load';
     status(error.message, 'error');
+    shareButton.disabled = true;
+  }
+}
+async function shareCurrent() {
+  if (!ready || loading || !store.model || !store.source) return;
+  shareButton.disabled = true;
+  shareButton.textContent = 'Sharing…';
+  shareBanner.hidden = true;
+  shareBanner.replaceChildren();
+  try {
+    const route = store.route.view === 'load' ? { view: 'wars' } : store.route;
+    const payload = {
+      version: 1,
+      fileName: store.fileName,
+      parsed: store.source,
+      route,
+      economyTag: store.economyTag || '',
+      puirMode: !!store.puirMode,
+      economySort: store.economySort,
+      economyReverse: !!store.economyReverse,
+      selected: store.selected ?? null,
+    };
+    const raw = new TextEncoder().encode(JSON.stringify(payload));
+    const compressed = await gzipBytes(raw);
+    const response = await fetch('./api/share', {
+      method: 'POST',
+      headers: { 'content-type': 'application/gzip' },
+      body: compressed,
+    });
+    if (!response.ok) {
+      let message = `Could not create a share link (HTTP ${response.status}).`;
+      try {
+        const detail = await response.json();
+        if (detail?.error) message = detail.error;
+      } catch { /* Response is not JSON. */ }
+      throw new Error(message);
+    }
+    const data = await response.json();
+    if (!data || !/^[A-Za-z0-9_-]{12,32}$/.test(data.id || '')) {
+      throw new Error('Share API returned an invalid link.');
+    }
+    const link = `${location.origin}${location.pathname}#/share/${data.id}`;
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(link);
+        copied = true;
+      }
+    } catch { /* Clipboard permission may be unavailable. */ }
+    shareBanner.hidden = false;
+    shareBanner.replaceChildren();
+    const prefix = document.createElement('span');
+    prefix.textContent = copied ? 'Share link copied:' : 'Share link:';
+    const anchor = document.createElement('a');
+    anchor.href = link;
+    anchor.textContent = link;
+    shareBanner.append(prefix, ' ', anchor);
+    announce(copied ? `Share link copied: ${link}` : `Share link: ${link}`);
+  } catch (error) {
+    shareBanner.hidden = false;
+    shareBanner.textContent = `Share failed: ${error.message}`;
+    announce(`Share failed: ${error.message}`);
+  } finally {
+    shareButton.textContent = 'Share link';
+    shareButton.disabled = !ready || loading || !store.model || !store.source;
   }
 }
 $('#file-input').onchange = event => {
@@ -407,6 +583,7 @@ $('#wars-nav').onclick = () => { menu(false); location.hash = '#/wars'; };
 $('#economy-nav').onclick = () => { menu(false); location.hash = '#/economy'; };
 $('#back').onclick = up;
 $('#open-save').onclick = () => { menu(false); location.hash = '#/load'; };
+$('#share-link').onclick = shareCurrent;
 $('#more').onclick = () => menu(!$('header').classList.contains('menu'));
 $('#list-tab').onclick = () => tab('list');
 $('#details-tab').onclick = () => tab('details');
@@ -447,6 +624,8 @@ try {
   await parser.init?.();
   ready = true;
   status('');
+  const sharedId = shareRouteId();
+  if (sharedId) await loadShare(sharedId);
 } catch (error) {
   status(`Could not start the save parser: ${error.message}. Reload to try again.`, 'error');
 }

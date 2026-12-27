@@ -24,6 +24,8 @@ const MIME = {
 };
 
 function startServer() {
+  const shares = new Map();
+  let shareCounter = 0;
   return new Promise(resolve => {
     const server = http.createServer((req, res) => {
       let pathname;
@@ -31,6 +33,34 @@ function startServer() {
         pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
       } catch {
         res.writeHead(400).end('Bad request');
+        return;
+      }
+      if (req.method === 'POST' && pathname === '/api/share') {
+        const chunks = [];
+        req.on('data', chunk => chunks.push(chunk));
+        req.on('end', () => {
+          const body = Buffer.concat(chunks);
+          if (!body.length || body.length > 8 * 1024 * 1024) {
+            res.writeHead(body.length ? 413 : 400, { 'content-type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ error: body.length ? 'Share payload is too large.' : 'Share payload is empty.' }));
+            return;
+          }
+          const id = `localShare${String(++shareCounter).padStart(4, '0')}`;
+          shares.set(id, body);
+          res.writeHead(201, { 'content-type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ id, expiresIn: 604800 }));
+        });
+        return;
+      }
+      if (req.method === 'GET' && pathname.startsWith('/api/share/')) {
+        const id = pathname.slice('/api/share/'.length);
+        if (!/^[A-Za-z0-9_-]{12,32}$/.test(id) || !shares.has(id)) {
+          res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: 'Share link not found or expired.' }));
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/gzip', 'cache-control': 'no-store' });
+        res.end(shares.get(id));
         return;
       }
       const relative = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
@@ -79,6 +109,7 @@ async function main() {
     await page.goto(`${base}/?debug`, { waitUntil: 'load' });
     await page.waitForFunction(() => window.__vic2 && !document.querySelector('#choose').disabled);
     assert.equal(await page.evaluate(() => window.Vic2Parser.isReady()), true, 'WASM parser initialized');
+    assert.equal(await page.evaluate(() => document.querySelector('#share-link').disabled), true, 'share disabled until a save is loaded');
     assert.equal(await page.evaluate(() => document.body.dataset.mode), '3d', '3D stage is active');
 
     await page.setInputFiles('#file-input', warSample);
@@ -617,6 +648,42 @@ async function main() {
     assert.match(japRowsText, /Artisans/);
     assert.match(await page.innerText('#econ-pops-summary'), /1,700/, 'player pops total restored');
     assert.doesNotMatch(await page.innerText('#economy-dashboard'), /Foreign/, 'foreign province no longer shown');
+
+    // Share link: uploads a compressed analysis snapshot and a recipient page reconstructs the save.
+    assert.equal(await page.evaluate(() => document.querySelector('#share-link').disabled), false, 'share enabled after loading a save');
+    await page.click('#share-link');
+    await page.waitForFunction(() => {
+      const link = document.querySelector('#share-result a');
+      return link && /#\/share\/[A-Za-z0-9_-]{12,32}$/.test(link.getAttribute('href') || '');
+    });
+    const shareHref = await page.getAttribute('#share-result a', 'href');
+    assert.match(shareHref, /^http:\/\/127\.0\.0\.1:\d+\/#\/share\/[A-Za-z0-9_-]{12,32}$/);
+    const shareId = /#\/share\/(.+)$/.exec(shareHref)[1];
+    const sharedErrors = [];
+    const sharedPage = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+    try {
+      sharedPage.setDefaultTimeout(15000);
+      sharedPage.on('pageerror', error => sharedErrors.push(`pageerror: ${error.message}`));
+      sharedPage.on('console', message => {
+        if (message.type() === 'error') sharedErrors.push(`console: ${message.text()}`);
+      });
+      await sharedPage.goto(`${base}/?debug#/share/${shareId}`, { waitUntil: 'load' });
+      await sharedPage.waitForFunction(() =>
+        window.__vic2 &&
+        window.__vic2.store.fileName === 'economy-sample.v2' &&
+        document.body.dataset.view === 'economy' &&
+        window.__vic2.store.route.view === 'economy' &&
+        window.__vic2.store.route.section === 'pops' &&
+        window.__vic2.store.economyTag === 'JAP', null, { timeout: 30000 });
+      assert.equal(await sharedPage.evaluate(() => window.__vic2.model.economy.available), true);
+      assert.equal(await sharedPage.evaluate(() => window.__vic2.model.economy.pops.total), 1700);
+      assert.match(await sharedPage.innerText('#save-info'), /JAP/);
+      assert.match(await sharedPage.innerText('#economy-dashboard'), /1,700/);
+      assert.match(await sharedPage.innerText('.econ-obs-title'), /Social Stratigraphy/);
+      assert.deepEqual(sharedErrors, [], `shared page errors: ${sharedErrors.join(' | ')}`);
+    } finally {
+      await sharedPage.close();
+    }
 
     // Rankings section: all-tag comparison menu, rows, 3D scene, dossier and inspect action.
     await page.click('#econ-tab-rankings');

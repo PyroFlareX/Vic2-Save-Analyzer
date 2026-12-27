@@ -37,10 +37,12 @@
         <button id="ledger-mode" aria-pressed="false">Ledger (2D)</button>
       </div>
       <button id="open-save">Open save</button>
+      <button id="share-link" disabled title="Share a link to this save's analysis">Share link</button>
       <button id="help" aria-label="Keyboard help">?</button>
     </div>
   </header>
   <div id="notice" hidden><span></span> <button id="restore">Restore 3D</button></div>
+  <div id="share-result" hidden></div>
   <main>
     <div id="stage">
       <canvas tabindex="0" aria-describedby="key-help" aria-label="3D war table"></canvas>
@@ -71,7 +73,7 @@
       <div id="message" role="status"></div>
       <button id="sample" disabled title="Switzerland, 1907 · full war and economy example">Load example save</button>
       <a id="resume" href="#/wars" hidden></a>
-      <p class="privacy">Your save never leaves this device.</p>
+      <p class="privacy">Parsing stays on this device. Share links upload a compressed analysis snapshot, never the raw save.</p>
     </section>
     <div id="panels">
       <div id="tabs" class="switch" role="group" aria-label="Panel">
@@ -83,7 +85,7 @@
       <section class="panel" id="dossier" aria-label="Dossier"></section>
     </div>
   </main>
-  <footer><span>Parsed locally · Saves stay on your device</span><span id="summary"></span></footer>
+  <footer><span>Parsed locally · Raw saves stay on your device</span><span id="summary"></span></footer>
   <div id="live" class="sr-only" aria-live="polite"></div>
   <dialog aria-labelledby="help-title">
     <form method="dialog"><button aria-label="Close">×</button></form>

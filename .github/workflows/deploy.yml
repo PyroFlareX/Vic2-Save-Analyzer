@@ -40,6 +40,9 @@ jobs:
       - name: Parser tests
         run: node tests/parser.test.js
 
+      - name: Share Worker tests
+        run: node tests/share-worker.test.js
+
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - name: Headless UI smoke test
