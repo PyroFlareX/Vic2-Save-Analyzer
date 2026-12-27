@@ -6,7 +6,7 @@
 
 ### [▶ Launch the analyzer](https://vic2save.thelongcentury.com)
 
-Parsed locally · Nothing uploaded · No installation
+Parsed locally · Saves stay on your device · No installation
 
 [Highlights](#-highlights) · [Quick start](#-quick-start) · [How it works](#-how-it-works) · [Development](#-development) · [Limitations](#-limitations) · [Legacy desktop app](#-legacy-c-desktop-app)
 
