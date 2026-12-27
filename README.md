@@ -118,7 +118,7 @@ The parser in [`tools/vic2-parser/`](tools/vic2-parser/) is Rust with **no exter
 - extracts active and previous wars, their battles and units, the save date and player tag
 - extracts global market prices and economic data for **every country tag**, including global and country flags, factory funding injection fields (`injected_money`, `injected_days`), and the market's standing `demand` alongside Victoria 2's `real_demand`
 
-The site itself is plain HTML, CSS and JavaScript modules, served by [Cloudflare Workers Static Assets](https://developers.cloudflare.com/workers/static-assets/). It has no bundling step. On the production domain it loads Cloudflare Web Analytics (cookieless pageview and Core Web Vitals measurements, reusing the `thelongcentury.com` site tag); local development and tests never request it, and save contents stay in the browser.
+The site itself is plain HTML, CSS and JavaScript modules, served by [Cloudflare Workers Static Assets](https://developers.cloudflare.com/workers/static-assets/). It has no bundling step. On the production domain it loads Cloudflare Web Analytics for `vic2save.thelongcentury.com` (cookieless pageview and Core Web Vitals measurements); local development and tests never request it, and save contents stay in the browser.
 
 ## 📁 Repository layout
 

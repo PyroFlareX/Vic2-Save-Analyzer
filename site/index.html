@@ -10,12 +10,12 @@
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./panels.css">
   <script>
-    // Cloudflare Web Analytics: reuse the thelongcentury.com site token (same apex host).
-    if (/(^|\.)thelongcentury\.com$/.test(location.hostname)) {
+    // Cloudflare Web Analytics site token for vic2save.thelongcentury.com.
+    if (location.hostname === 'vic2save.thelongcentury.com') {
       var beacon = document.createElement('script');
-      beacon.defer = true;
+      beacon.type = 'module';
       beacon.src = 'https://static.cloudflareinsights.com/beacon.min.js';
-      beacon.setAttribute('data-cf-beacon', '{"token": "56ee00ad33b14b78a55938c0c6132f37"}');
+      beacon.setAttribute('data-cf-beacon', '{"token": "b4c4da46125b4609bea24e58ba0ef6aa"}');
       document.head.appendChild(beacon);
     }
   </script>
