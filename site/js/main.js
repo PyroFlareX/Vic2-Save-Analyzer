@@ -9,7 +9,7 @@ const parser = window.Vic2Parser;
 const controls = ['#choose', '#sample', '#file-input'].map($);
 const shareButton = $('#share-link');
 const shareBanner = $('#share-result');
-const defaults = { filter: 'all', query: '', hideEmpty: false, sort: 'recorded', warSort: 'recorded', reverse: false, warsReverse: false, battlesReverse: false, scale: 'sqrt', economyQuery: '', economySort: 'price', economyReverse: false, economyTag: '', puirMode: false };
+const defaults = { filter: 'all', query: '', hideEmpty: false, sort: 'recorded', warSort: 'recorded', reverse: false, warsReverse: false, battlesReverse: false, scale: 'sqrt', battleDomain: 'all', economyQuery: '', economySort: 'price', economyReverse: false, economyTag: '', tagFilter: 'all', puirMode: false };
 const store = { ...defaults, model: null, fileName: '', source: null, route: { view: 'load' }, selected: null, hover: null, rows: [], mode: '3d' };
 let stage, loading = false, ready = false, modeRequest = 0, pendingShareState = null;
 let economy3d = null, economy3dModule = null, economy3dFailed = false, webgl2Available = null;
@@ -141,6 +141,13 @@ function select(id) {
     tab('details');
     if (body.dataset.sheet === 'map') sheet('split');
     $('#dossier').scrollTop = 0;
+    if (store.route.view === 'economy' && store.route.section === 'map' && item?.tag && store.economyTag !== item.tag) {
+      store.economyTag = item.tag;
+      store.hover = null;
+      store.rows = rowsFor(store);
+      panels.render(store);
+      announce(`Inspecting ${item.tag}`);
+    }
   }
   highlight();
 }
@@ -163,7 +170,7 @@ function change(patch) {
     if (store.route.view === 'economy') store.economyReverse = patch.reverse;
     else store[store.route.view === 'wars' ? 'warsReverse' : 'battlesReverse'] = patch.reverse;
   }
-  if ('economyTag' in patch || 'puirMode' in patch) {
+  if ('economyTag' in patch || 'puirMode' in patch || 'tagFilter' in patch || 'battleDomain' in patch) {
     store.selected = null;
     store.hover = null;
   }
@@ -181,7 +188,7 @@ function shareRouteId() {
 function routeHash(route) {
   if (!route || typeof route !== 'object') return '#/wars';
   if (route.view === 'economy') {
-    const section = ['overview', 'rankings', 'prices', 'production', 'pops'].includes(route.section)
+    const section = ['overview', 'rankings', 'prices', 'production', 'pops', 'map'].includes(route.section)
       ? route.section : 'overview';
     return economySection(section).hash;
   }
@@ -199,7 +206,7 @@ function parseRoute() {
   if (!store.model || level === 'load') return { view: 'load' };
   if (level === 'economy') {
     const requested = wi || 'overview';
-    const valid = requested === 'overview' || ['rankings', 'prices', 'production', 'pops'].includes(requested);
+    const valid = requested === 'overview' || ['rankings', 'prices', 'production', 'pops', 'map'].includes(requested);
     return { view: 'economy', section: valid ? requested : 'overview' };
   }
   if (level !== 'war' || !/^\d+$/.test(wi) || !store.model.wars[+wi]) return { view: 'wars' };
@@ -270,6 +277,7 @@ function renderRoute() {
       store.economySort = sharedState?.economySort && economySortOptions(route.section).some(o => o.value === sharedState.economySort)
         ? sharedState.economySort : defaultEconomySort(route.section);
       store.economyReverse = sharedState ? !!sharedState.economyReverse : false;
+      if (sharedState?.tagFilter) store.tagFilter = sharedState.tagFilter;
     }
     store.hover = null;
     store.reverse = store.economyReverse;
@@ -434,6 +442,7 @@ async function loadShare(shareId) {
       economyTag: typeof payload.economyTag === 'string' ? payload.economyTag : '',
       economySort: typeof payload.economySort === 'string' ? payload.economySort : undefined,
       economyReverse: !!payload.economyReverse,
+      tagFilter: typeof payload.tagFilter === 'string' ? payload.tagFilter : undefined,
       selected: payload.selected ?? null,
     };
     showLoaded(model, fileName, payload.parsed);
@@ -513,6 +522,7 @@ async function shareCurrent() {
       puirMode: !!store.puirMode,
       economySort: store.economySort,
       economyReverse: !!store.economyReverse,
+      tagFilter: store.tagFilter || 'all',
       selected: store.selected ?? null,
     };
     const raw = new TextEncoder().encode(JSON.stringify(payload));

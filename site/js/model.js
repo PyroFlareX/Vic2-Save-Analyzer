@@ -43,14 +43,26 @@ function engagement(war, battle, i) {
   const naval = units.some(unit => unit.family === 'ship');
   return {
     i, battle, name: battle.name.trim() || '(unnamed battle)', units, naval, size, loss,
-    flipped: sideOf(war, battle), lossTotal: loss[0] + loss[1],
+    flipped: sideOf(war, battle), lossTotal: loss[0] + loss[1], strength: size[0] + size[1],
     lossFrac: size.map((n, j) => n > 0 && !naval ? Math.max(0, Math.min(1, loss[j] / n)) : 0)
   };
+}
+
+// Victoria II uses a 365-day calendar. The save's 1.1.1 sentinel is not a date.
+const monthDays = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365];
+function gameDay(raw) {
+  if (!raw || raw === '1.1.1') return null;
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(raw);
+  if (!match) return null;
+  const year = Number(match[1]), month = Number(match[2]), day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > monthDays[month] - monthDays[month - 1]) return null;
+  return year * 365 + monthDays[month - 1] + day - 1;
 }
 
 export function buildModel({ date, player, wars: records, economy }) {
   const totals = { wars: records.length, active: 0, previous: 0, battles: 0, land: 0, naval: 0, empty: 0 };
   let maxSideLoss = 0;
+  const saveDay = gameDay(date);
   const wars = records.map((war, i) => {
     const landLoss = [0, 0], navalLoss = [0, 0], wins = [0, 0];
     const battles = war.battles.map((battle, j) => {
@@ -69,7 +81,13 @@ export function buildModel({ date, player, wars: records, economy }) {
     totals.land += lossTotal;
     totals.naval += navalLoss[0] + navalLoss[1];
     maxSideLoss = Math.max(maxSideLoss, ...landLoss);
-    return { i, war, name: war.name.trim() || '(unnamed war)', battles, landLoss, navalLoss, wins, lossTotal };
+    const firstDay = gameDay(war.firstDate);
+    const lastDay = war.kind === 'active' ? saveDay : gameDay(war.endDate || war.start);
+    const duration = firstDay != null && lastDay != null && lastDay >= firstDay ? lastDay - firstDay : null;
+    return {
+      i, war, name: war.name.trim() || '(unnamed war)', battles, landLoss, navalLoss, wins, lossTotal,
+      firstDay, duration
+    };
   });
   return { date, player, wars, totals, maxSideLoss, economy: buildEconomy(economy) };
 }
@@ -81,22 +99,33 @@ const compare = {
   status: (a, b) => order.compare(a.war.kind, b.war.kind),
   goal: (a, b) => order.compare(a.war.wargoal, b.war.wargoal),
   action: (a, b) => order.compare(b.war.start, a.war.start),
+  firstDate: (a, b) => (a.firstDay ?? Number.MAX_SAFE_INTEGER) - (b.firstDay ?? Number.MAX_SAFE_INTEGER),
+  duration: (a, b) => (b.duration ?? -1) - (a.duration ?? -1),
+  wins: (a, b) => b.wins[0] - a.wins[0],
   battles: (a, b) => b.battles.length - a.battles.length,
   casualties: (a, b) => b.lossTotal - a.lossTotal,
+  domain: (a, b) => Number(a.naval) - Number(b.naval),
+  strength: (a, b) => b.strength - a.strength,
   province: (a, b) => order.compare(a.battle.location, b.battle.location),
   winner: (a, b) => order.compare(winner(a), winner(b))
 };
 
 export function rowsFor(store, wars = store.route.view === 'wars') {
   if (store.route.view === 'economy') return economyRowsFor(store);
-  const { model, route, filter, hideEmpty, query, sort, warSort } = store;
+  const { model, route, filter, hideEmpty, query, sort, warSort, battleDomain = 'all' } = store;
   const reverse = wars ? store.warsReverse : store.battlesReverse;
   const key = wars ? sort : warSort;
-  const needle = query.trim().toLowerCase();
-  const rows = wars ? model.wars.filter(({ name, war, battles }) =>
-    (filter === 'all' || filter === war.kind) && (!hideEmpty || battles.length) &&
-    (!needle || [name, war.wargoal, prettyGoal(war.wargoal), ...war.attackers, ...war.defenders]
-      .some(s => s.toLowerCase().includes(needle)))) : model.wars[route.w].battles.slice();
+  let rows;
+  if (wars) {
+    const needle = query.trim().toLowerCase();
+    rows = model.wars.filter(({ name, war, battles }) =>
+      (filter === 'all' || filter === war.kind) && (!hideEmpty || battles.length) &&
+      (!needle || [name, war.wargoal, prettyGoal(war.wargoal), ...war.attackers, ...war.defenders]
+        .some(s => s.toLowerCase().includes(needle))));
+  } else {
+    const battles = model.wars[route.w].battles;
+    rows = battleDomain === 'all' ? battles.slice() : battles.filter(b => b.naval === (battleDomain === 'naval'));
+  }
   if (compare[key]) rows.sort(compare[key]);
   return reverse ? rows.reverse() : rows;
 }

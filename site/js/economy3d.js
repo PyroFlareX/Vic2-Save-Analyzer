@@ -5,6 +5,7 @@
 
 import * as THREE from '../vendor/three.bundle.min.js';
 import { economyForStore, fmtMoney, fmtPrice, fmtQty, fmtPct, rankingCategory, rankingSummary, resolveRankingMetric } from './economyModel.js';
+import { MAP_WIDTH, MAP_HEIGHT, loadWorldMapImage, mapCanvas, provinceOwners } from './worldMap.js';
 
 const TAU = Math.PI * 2;
 const REDUCED_MOTION = typeof matchMedia === 'function' &&
@@ -30,27 +31,30 @@ const SERIES = [0xc9a24b, 0x4c86b8, 0xc8553d, 0x7fa88b, 0xd8b87a, 0x8b7bb8, 0x6f
 
 const TITLES = {
   overview: 'Economic Observatory',
+  map: 'Imperial Atlas',
   rankings: 'Balance of Power',
   prices: 'Market Tides',
   production: 'Industrial Skyline',
   pops: 'Social Stratigraphy'
 };
 const HINTS = {
-  overview: 'Treasury · Budget · Industry · Society · Markets. Click a sector to explore.',
+  overview: 'Click a sector or its pie to explore income sources and population classes.',
+  map: 'Beacon height shows province count. Click a beacon to inspect its owner.',
   rankings: 'Tags ranked by the selected category. The emerald beacon marks the player.',
   prices: 'Each ribbon is a good; height is relative price, depth is the goods ledger.',
-  production: 'Towers rise with income. Brass silos are RGOs; slate stacks are factories.',
-  pops: 'Class pillars rise with population; outer markers are provinces.'
+  production: 'Towers rise with income. The pie splits income into RGOs (brass), factories (blue) and artisans (green).',
+  pops: 'Class pillars and pie slices show population. Click either to inspect a class; outer markers are provinces.'
 };
 const VIEWS = {
   overview: { pos: [9.2, 7.9, 12.6], target: [0, 1.5, 0.1] },
+  map: { pos: [0, 12.4, 11.6], target: [0, 1.1, 0] },
   rankings: { pos: [9.4, 8.0, 12.8], target: [0, 1.65, -0.2] },
   prices: { pos: [9.0, 7.0, 11.8], target: [0, 1.35, 0] },
   production: { pos: [8.4, 6.6, 11.2], target: [0, 1.45, 0] },
   pops: { pos: [8.4, 7.4, 11.4], target: [0, 1.55, 0] }
 };
-const BASE_RADIUS = { overview: 9.2, rankings: 8.8, prices: 8.2, production: 8.0, pops: 8.0 };
-const MAX_ITEMS = { rankings: 10, prices: 10, production: 12, pops: 12 };
+const BASE_RADIUS = { overview: 9.2, map: 8.8, rankings: 8.8, prices: 8.2, production: 8.0, pops: 8.0 };
+const MAX_ITEMS = { map: 12, rankings: 10, prices: 10, production: 12, pops: 12 };
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const safeNum = (value, fallback = 0) => {
@@ -193,6 +197,45 @@ function productionItems(economy, limit) {
   }
   items.sort((a, b) => b.income - a.income);
   return items.slice(0, limit);
+}
+
+function incomeSlices(production) {
+  return [
+    { label: 'RGOs', value: production?.rgo?.totalIncome, color: PALETTE.brass },
+    { label: 'Factories', value: production?.factories?.totalIncome, color: PALETTE.factory },
+    { label: 'Artisans', value: production?.artisans?.productionIncome, color: PALETTE.emerald }
+  ];
+}
+
+// Read the static index only once. A tag's most populous visible province is
+// a better beacon anchor than the geographic mean of a scattered empire.
+let provinceCenters;
+function atlasCenters(image) {
+  if (provinceCenters) return provinceCenters;
+  const source = document.createElement('canvas');
+  source.width = MAP_WIDTH;
+  source.height = MAP_HEIGHT;
+  const ctx = source.getContext('2d');
+  ctx.drawImage(image, 0, 0);
+  const pixels = ctx.getImageData(0, 0, MAP_WIDTH, MAP_HEIGHT).data;
+  const centers = new Map();
+  for (let i = 0; i < pixels.length; i += 4) {
+    if (pixels[i + 2] < 250) continue;
+    const id = pixels[i] + (pixels[i + 1] << 8);
+    if (!id) continue;
+    let point = centers.get(id);
+    if (!point) centers.set(id, point = { x: 0, z: 0, count: 0 });
+    point.x += (i / 4) % MAP_WIDTH + 0.5;
+    point.z += Math.floor(i / 4 / MAP_WIDTH) + 0.5;
+    point.count++;
+  }
+  for (const point of centers.values()) {
+    point.x = point.x / point.count / MAP_WIDTH - 0.5;
+    // Match worldMap's south-up source → north-up canvas transformation.
+    point.z = 0.5 - point.z / point.count / MAP_HEIGHT;
+  }
+  provinceCenters = centers;
+  return centers;
 }
 
 export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {}) {
@@ -439,6 +482,38 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
     return mesh;
   }
 
+  function addPie(slices, x, y, z, radius, section) {
+    const positive = slices.filter(slice => slice.value > 0);
+    const total = positive.reduce((sum, slice) => sum + slice.value, 0);
+    if (!total) return;
+    let start = Math.PI;
+    for (const { value, color, item } of positive) {
+      const angle = TAU * value / total;
+      const geometry = new THREE.CylinderGeometry(radius, radius, 0.32, Math.ceil(angle * 14), 1, false, start, angle);
+      const opts = { roughness: 0.42, metalness: 0.3, emissive: color, emissiveIntensity: 0.2 };
+      const wedge = new THREE.Mesh(geometry, item ? rowMat(item, color, opts) : makeMat(color, opts));
+      wedge.position.set(x, y, z);
+      world.add(wedge);
+      if (section || item) {
+        wedge.userData.pick = section ? { type: 'navigate', section } : { type: 'row', id: item.id };
+        pickables.push(wedge);
+      }
+      start += angle;
+    }
+  }
+
+  function populationSlices(pops, types, interactive) {
+    const slices = types.map((type, index) => ({
+      value: type.population,
+      color: SERIES[(type.i ?? index) % SERIES.length],
+      item: interactive ? worldRows[index] : null
+    }));
+    // Keep class proportions relative to the whole population, even after filtering.
+    const remainder = pops.total - slices.reduce((sum, slice) => sum + slice.value, 0);
+    if (remainder > 0) slices.push({ value: remainder, color: PALETTE.slate });
+    return slices;
+  }
+
   function addDais(group, item, radius, sides = 8, height = 0.1) {
     const daisMat = item
       ? rowMat(item, 0x1d1711, { roughness: 0.7, metalness: 0.2 })
@@ -626,8 +701,86 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
     }
   }
 
+  // ---------- Imperial Atlas ----------
+  function buildMap(economy, rows, selectedTag) {
+    const target = world;
+    loadWorldMapImage().then(image => {
+      if (disposed || world !== target) return;
+      const width = 14.5;
+      const depth = width * MAP_HEIGHT / MAP_WIDTH;
+      const atlas = new THREE.Group();
+      atlas.position.y = 0.86;
+      atlas.rotation.x = 0.2;
+      world.add(atlas);
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(width + 0.16, 0.12, depth + 0.16),
+        makeMat(PALETTE.brass, { metalness: 0.7, roughness: 0.32 }));
+      frame.position.y = -0.07;
+      atlas.add(frame);
+
+      // Owning even one province makes a tag active, so dead tags have no territory.
+      const owners = economy.tagFilter === 'dead' ? new Map() : provinceOwners(economy);
+      const texture = new THREE.CanvasTexture(mapCanvas(economy, { owners, selectedTag }));
+      texture.colorSpace = THREE.SRGBColorSpace;
+      const plane = new THREE.Mesh(new THREE.PlaneGeometry(width, depth),
+        new THREE.MeshBasicMaterial({ map: texture, toneMapped: false }));
+      plane.rotation.x = -Math.PI / 2;
+      atlas.add(plane);
+
+      const centers = atlasCenters(image);
+      const max = Math.max(1, ...rows.map(row => row.provinces));
+      rows.forEach((row, index) => {
+        let anchor = null;
+        let population = -1;
+        for (const province of economy.countries[row.tag].pops.provinces) {
+          const point = centers.get(Number(province.id));
+          if (point && province.population > population) {
+            population = province.population;
+            anchor = point;
+          }
+        }
+        if (!anchor) return;
+        const active = row.tag === selectedTag;
+        const color = active ? PALETTE.brassHi : row.tag === economy.player ? PALETTE.emerald : PALETTE.paper;
+        const height = 0.32 + 1.95 * Math.sqrt(row.provinces / max);
+        const group = new THREE.Group();
+        group.position.copy(atlas.localToWorld(new THREE.Vector3(anchor.x * width, 0, anchor.z * depth)));
+        world.add(group);
+        const item = { id: row.i, group, materials: [], labels: [], markerScale: 1 };
+        worldRows.push(item);
+        const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.1, height, 8),
+          rowMat(item, color, { metalness: 0.5, emissive: color, emissiveIntensity: 0.24 }));
+        stem.position.y = height / 2;
+        group.add(stem);
+        const marker = new THREE.Mesh(sphereGeometry(0.115),
+          rowMat(item, color, { emissive: color, emissiveIntensity: 0.8 }));
+        marker.position.y = height;
+        item.marker = marker;
+        group.add(marker);
+        addRowHalo(item, color, height, active ? 1.4 : 0.95, 0.65);
+        const label = group.position.clone();
+        label.y += height + 0.2;
+        addLabel(row.tag, `${fmtQty(row.provinces)} provinces`, label, { rowId: row.i, priority: active ? 180 : 100 - index });
+        addPickBox(group, 0.42, height + 0.24, 0.42, 0, height / 2, 0, { type: 'row', id: row.i });
+      });
+      measureLabels();
+      applyEmphasis(currentSelected, currentHover);
+    }, () => {
+      if (disposed || world !== target) return;
+      hintEl.textContent = 'Map image unavailable. Inspect province ownership in the ledger.';
+    });
+  }
+
   // ---------- Production "skyline" ----------
-  function buildProduction(rows, radius) {
+  function buildProduction(economy, rows, radius) {
+    const mix = incomeSlices(economy.production);
+    const total = mix.reduce((sum, slice) => sum + Math.max(0, safeNum(slice.value)), 0);
+    if (total) {
+      const largest = mix.reduce((a, b) => a.value >= b.value ? a : b);
+      addPie(mix, 0, 0.3, 4.25, 1.62);
+      addLabel('Income mix', `${largest.label} ${fmtPct(largest.value / total)}`, new THREE.Vector3(0, 0.65, 4.25), {
+        priority: 120, className: 'is-core'
+      });
+    }
     const n = rows.length;
     if (!n) return;
     const maxIncome = Math.max(1, ...rows.map(row => Math.max(0, safeNum(row.income))));
@@ -744,7 +897,7 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
   // ---------- Population "stratigraphy" ----------
   function buildPops(economy, rows) {
     const n = rows.length;
-    const ringR = n <= 1 ? 0 : n === 2 ? 2.8 : 3.6;
+    const ringR = n <= 2 ? 3.1 : 3.6;
 
     // Central translucent society nucleus.
     const core = new THREE.Mesh(
@@ -815,6 +968,8 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
       });
       addPickBox(group, radius * 2.4, h + 0.9, radius * 2.4, 0, (h + 0.9) / 2, 0, { type: 'row', id: row.i });
     });
+
+    if (n) addPie(populationSlices(economy.pops, rows, true), 0, 0.32, 0, 1.68);
 
     // Province markers around the outer ring (batched into two draw calls).
     const provinces = (economy.pops?.provinces ?? []).slice(0, 16);
@@ -931,6 +1086,19 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
       addPickBox(group, 1.15, h + 0.9, 1.3, 0, (h + 0.9) / 2, 0, { type: 'row', id: row.i });
     });
 
+    // Only additive measures have meaningful shares; rates and scores do not.
+    let shareCaption = '';
+    if (metricId !== 'literacy' && metricId !== 'overall' && rows.every(row => row.value >= 0)) {
+      addPie(rows.map((row, index) => ({
+        value: row.value, color: row.isPlayer ? PALETTE.emerald : SERIES[index % SERIES.length], item: worldRows[index]
+      })), 0, 0.32, -2.65, 1.78);
+      const total = rows.reduce((sum, row) => sum + safeNum(row.value), 0);
+      if (total > 0) {
+        const largest = rows.reduce((a, b) => a.value >= b.value ? a : b);
+        shareCaption = `${largest.tag} · ${fmtPct(largest.value / total)} of displayed total`;
+      }
+    }
+
     // A floating world core anchors the scene behind the podium row.
     const globe = new THREE.Group();
     globe.position.set(0, 2.3, -2.65);
@@ -955,7 +1123,7 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
       globe.add(ring);
     }
     addHaloTo(globe, 0x6fc2a8, 0, 0, 0, 2.8, 0.32);
-    addLabel('World', `${fmtQty(summary.tagCount)} tags`, new THREE.Vector3(0, 3.75, -2.65), {
+    addLabel(shareCaption ? 'Distribution' : 'World', shareCaption || `${fmtQty(summary.tagCount)} tags`, new THREE.Vector3(0, 3.75, -2.65), {
       priority: 220, className: 'is-core'
     });
   }
@@ -1079,6 +1247,7 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
       const totalIncome = safeNum(production.rgo?.totalIncome) + safeNum(production.factories?.totalIncome);
       addLabel('Industry', fmtMoney(totalIncome), new THREE.Vector3(-4.4, 0.08 + 3.0, -2.35), { priority: 140 });
       addPickBox(industry, 3.2, 3.4, 3.2, 0, 1.7, 0, { type: 'navigate', section: 'production' });
+      addPie(incomeSlices(production), -2.6, 0.3, -0.4, 1.05, 'production');
     }
 
     // Market field on the back-right.
@@ -1150,6 +1319,7 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
       addHaloTo(society, 0x6fc2a8, 0, 1.1, 0, 2.4, 0.36);
       addLabel('Society', fmtQty(pops.total), new THREE.Vector3(4.4, 0.08 + 2.6, 2.5), { priority: 130 });
       addPickBox(society, 3.0, 3.2, 3.0, 0, 1.6, 0, { type: 'navigate', section: 'pops' });
+      addPie(populationSlices(pops, types, false), 1.72, 0.3, 2.6, 1.04, 'pops');
     }
   }
 
@@ -1181,7 +1351,8 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
     const radius = BASE_RADIUS[section] || 8.2;
     addBase(world, radius);
     if (section === 'prices') buildPrices(rows);
-    else if (section === 'production') buildProduction(rows, radius);
+    else if (section === 'map') buildMap(economy, rows, economy.selectedTag);
+    else if (section === 'production') buildProduction(economy, rows, radius);
     else if (section === 'pops') buildPops(economy, rows);
     else if (section === 'rankings') buildRankings(economy, rows);
     else buildOverview(economy);
@@ -1234,7 +1405,10 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
     root.dataset.section = section;
     const titleText = TITLES[section] || TITLES.overview;
     let hintText = HINTS[section] || HINTS.overview;
-    if (section === 'prices' && economy.market?.prices?.length > MAX_ITEMS.prices) {
+    if (section === 'map') {
+      if (!rows.length) hintText = 'No province owners match the current filter.';
+      else if (rows.length > MAX_ITEMS.map) hintText += ` Up to ${MAX_ITEMS.map} owners shown.`;
+    } else if (section === 'prices' && economy.market?.prices?.length > MAX_ITEMS.prices) {
       hintText += ` Top ${MAX_ITEMS.prices} goods shown.`;
     } else if (section === 'production') {
       const total = (economy.production?.rgo?.byGood?.length ?? 0) + (economy.production?.factories?.byType?.length ?? 0);
@@ -1242,23 +1416,29 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
     } else if (section === 'pops' && economy.pops?.types?.length > MAX_ITEMS.pops) {
       hintText += ` Top ${MAX_ITEMS.pops} classes shown.`;
     } else if (section === 'rankings') {
-      const ranking = rankingSummary(economy, resolveRankingMetric(economy.rankingMetric));
-      if (ranking.rankedCount > MAX_ITEMS.rankings) hintText += ` Top ${MAX_ITEMS.rankings} tags shown.`;
+      if (rows.length > MAX_ITEMS.rankings) hintText += ` ${MAX_ITEMS.rankings} tags shown.`;
     }
     titleEl.textContent = titleText;
     hintEl.textContent = hintText;
-    legendEl.textContent = `Drag to orbit · Scroll to zoom · ${section === 'overview' ? 'Click a sector' : 'Click a landmark'}`;
+    const action = section === 'overview' ? 'Click a sector' : section === 'map' ? 'Click a beacon' : 'Click a landmark';
+    legendEl.textContent = `Drag to orbit · Scroll to zoom · ${action}`;
     let chips = [];
     if (section === 'overview') {
       if (economy.country) chips.push(`Treasury ${fmtMoney(economy.country.money)}`, `Balance ${fmtMoney(economy.country.balance)}`);
       if (economy.pops) chips.push(`${fmtQty(economy.pops.total)} people`, `Literacy ${fmtPct(economy.pops.literacy)}`);
       if (economy.production) chips.push(`RGO ${fmtMoney(economy.production.rgo.totalIncome)}`, `Factories ${fmtMoney(economy.production.factories.totalIncome)}`);
+    } else if (section === 'map') {
+      const provinces = rows.reduce((sum, row) => sum + row.provinces, 0);
+      const owner = rows.find(row => row.tag === economy.selectedTag);
+      chips = [`${fmtQty(rows.length)} owners`, `${fmtQty(provinces)} provinces`];
+      if (owner) chips.push(`${fmtQty(owner.provinces)} owned`, `${fmtQty(owner.population)} people`);
     } else if (section === 'prices' && economy.market) {
       chips = [`${fmtQty(economy.market.prices.length)} goods`, `${fmtQty(economy.market.historyPoints)} updates`];
     } else if (section === 'production' && economy.production) {
       chips = [
         `RGO ${fmtMoney(economy.production.rgo.totalIncome)}`,
         `Factories ${fmtMoney(economy.production.factories.totalIncome)}`,
+        `Artisans ${fmtMoney(economy.production.artisans.productionIncome)}`,
         `${fmtQty(economy.production.rgo.totalWorkers + economy.production.factories.totalWorkers)} workers`
       ];
     } else if (section === 'pops' && economy.pops) {
@@ -1329,7 +1509,7 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
     });
     const placed = [];
     const offsets = [0, 28, -28, 56, -56, 84, -84];
-    const limit = ({ overview: 6, rankings: 8, prices: 7, production: 7, pops: 7 })[lastSection] ?? 7;
+    const limit = ({ overview: 6, map: 8, rankings: 8, prices: 7, production: 7, pops: 7 })[lastSection] ?? 7;
     let shown = 0;
     for (const label of ordered) {
       const isFocus = label.rowId != null && (label.rowId === currentSelected || label.rowId === currentHover);
@@ -1464,23 +1644,30 @@ export function createEconomyObservatory({ onSelect, onHover, onNavigate } = {})
     resize();
     const section = store.route?.section || 'overview';
     const rows = section === 'overview' ? [] : (store.rows || []);
-    const display = section === 'overview' ? [] : displayRows(rows, store.selected, MAX_ITEMS[section] || 10);
+    // Map ledger rows are the filtered ownershipStats, with their selection IDs.
+    let selected = store.selected;
+    if (section === 'map') {
+      const focus = rows.find(row => row.i === selected) ?? rows.find(row => row.tag === economy.selectedTag);
+      selected = focus?.i ?? null;
+      if (focus) economy.selectedTag = focus.tag;
+    }
+    const display = section === 'overview' ? [] : displayRows(rows, selected, MAX_ITEMS[section] || 10);
     const metric = economy.rankingMetric || '';
     const rowSig = display.map(row => `${row.i}:${row.kind}:${row.name}:${row.formatted ?? ''}`).join('|');
     const tag = economy.selectedTag || '';
-    const key = `${section}|${raw === lastEconomy ? 'e' : 'n'}|${tag}|${metric}|${rowSig}`;
-    if (key !== sceneKey) {
+    const key = `${section}|${tag}|${metric}|${store.tagFilter}|${store.puirMode}|${rowSig}`;
+    if (raw !== lastEconomy || key !== sceneKey) {
       const sectionChanged = section !== lastSection;
       const modelChanged = raw !== lastEconomy;
       const tagChanged = tag !== lastTag;
       rebuild(economy, section, display);
       sceneKey = key;
-      if (sectionChanged || modelChanged || tagChanged) resetView(section);
+      if (sectionChanged || modelChanged || (tagChanged && section !== 'map')) resetView(section);
       lastSection = section;
       lastEconomy = raw;
       lastTag = tag;
     }
-    applyEmphasis(store.selected, store.hover);
+    applyEmphasis(selected, store.hover);
     updateMeta(economy, section, rows);
     needsRender = true;
     lastLabelAt = 0;

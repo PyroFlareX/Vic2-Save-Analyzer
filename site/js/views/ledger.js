@@ -3,34 +3,40 @@
 // battles. Rows open the next level directly; hover highlights the 3D piece.
 
 import {
-  h, fmtNumber, splitBar, statusLabel, sideCountry,
-  winnerTag, provinceLabel, effectiveSelected
+  h, fmtNumber, splitBar, statusLabel, winnerTag, provinceLabel, effectiveSelected
 } from '../dom.js';
-import { buildWarsTable, buildBattlesTable } from './table2d.js';
+import { buildWarsTable, buildBattlesTable, warSides, battleSides, domainBadge } from './table2d.js';
 
 const WAR_SORTS = [
   { value: 'recorded', label: 'Recorded order' },
   { value: 'casualties', label: 'Casualties' },
   { value: 'battles', label: 'Battles' },
-  { value: 'action', label: 'Last action' }
+  { value: 'action', label: 'Last action' },
+  { value: 'firstDate', label: 'First date' },
+  { value: 'duration', label: 'Duration' },
+  { value: 'wins', label: 'Attacker wins' },
+  { value: 'name', label: 'Name' },
+  { value: 'status', label: 'Status' },
+  { value: 'goal', label: 'War goal' }
 ];
-// Column sorts that the 2D table headers can set but the select does not list.
-const EXTRA_SORT_LABELS = {
-  name: 'Name',
-  status: 'Status',
-  goal: 'War goal',
-  province: 'Province',
-  winner: 'Winner'
-};
 const BATTLE_SORTS = [
   { value: 'recorded', label: 'Recorded order' },
   { value: 'casualties', label: 'Casualties' },
-  { value: 'province', label: 'Province' }
+  { value: 'province', label: 'Province' },
+  { value: 'name', label: 'Name' },
+  { value: 'domain', label: 'Domain' },
+  { value: 'winner', label: 'Winner' },
+  { value: 'strength', label: 'Strength' }
 ];
 const FILTERS = [
   { value: 'all', label: 'All' },
   { value: 'active', label: 'Active' },
   { value: 'previous', label: 'Previous' }
+];
+const DOMAINS = [
+  { value: 'all', label: 'All' },
+  { value: 'land', label: 'Land' },
+  { value: 'naval', label: 'Naval' }
 ];
 
 export function renderLedger(store, api) {
@@ -58,12 +64,17 @@ function summaryStrip(totals) {
   return p;
 }
 
-function optionsFor(base, current) {
-  const list = base.slice();
-  if (!list.some(o => o.value === current)) {
-    list.unshift({ value: current, label: EXTRA_SORT_LABELS[current] || current });
-  }
-  return list;
+function filterButtons(label, prefix, choices, active, onChange) {
+  return h('div', { class: 'seg', role: 'group', 'aria-label': label },
+    choices.map(({ value, label }) => h('button', {
+      type: 'button',
+      class: 'seg-btn' + (active === value ? ' is-active' : ''),
+      'data-fk': prefix + value,
+      'aria-pressed': String(active === value),
+      onclick: () => onChange(value),
+      text: label
+    }))
+  );
 }
 
 function warToolbar(store, api) {
@@ -79,23 +90,13 @@ function warToolbar(store, api) {
     value: store.query,
     oninput: (e) => api.change({ query: e.target.value })
   });
-  const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Filter wars' },
-    FILTERS.map(f => h('button', {
-      type: 'button',
-      class: 'seg-btn' + (store.filter === f.value ? ' is-active' : ''),
-      'data-fk': 'filter-' + f.value,
-      'aria-pressed': store.filter === f.value ? 'true' : 'false',
-      onclick: () => api.change({ filter: f.value }),
-      text: f.label
-    }))
-  );
   const sortSelect = h('select', {
     id: 'sort',
     'data-fk': 'sort',
     'aria-label': 'Sort wars',
     value: store.sort,
     onchange: (e) => api.change({ sort: e.target.value, reverse: false })
-  }, optionsFor(WAR_SORTS, store.sort).map(o => h('option', { value: o.value, text: o.label })));
+  }, WAR_SORTS.map(o => h('option', { value: o.value, text: o.label })));
   const hide = h('label', { class: 'check' },
     h('input', {
       type: 'checkbox',
@@ -107,7 +108,7 @@ function warToolbar(store, api) {
   );
   return h('div', { class: 'toolbar' },
     search,
-    seg,
+    filterButtons('Filter wars', 'filter-', FILTERS, store.filter, filter => api.change({ filter })),
     h('div', { class: 'toolbar-row' },
       h('label', { class: 'field' },
         h('span', { class: 'field-label', text: 'Sort' }),
@@ -125,8 +126,10 @@ function battleToolbar(store, api) {
     'aria-label': 'Sort battles',
     value: store.warSort,
     onchange: (e) => api.change({ warSort: e.target.value, reverse: false })
-  }, optionsFor(BATTLE_SORTS, store.warSort).map(o => h('option', { value: o.value, text: o.label })));
+  }, BATTLE_SORTS.map(o => h('option', { value: o.value, text: o.label })));
   return h('div', { class: 'toolbar' },
+    filterButtons('Filter battles by domain', 'domain-', DOMAINS, store.battleDomain,
+      battleDomain => api.change({ battleDomain })),
     h('div', { class: 'toolbar-row' },
       h('label', { class: 'field' },
         h('span', { class: 'field-label', text: 'Sort' }),
@@ -191,6 +194,16 @@ function appendBattleLedger(inner, store, api, is2d) {
   }
 
   inner.append(battleToolbar(store, api));
+  if (!store.rows.length) {
+    inner.append(h('div', { class: 'empty-state' },
+      h('p', { text: 'No battles match this domain.' }),
+      h('button', {
+        type: 'button', class: 'btn-ghost', 'data-fk': 'clear-domain',
+        onclick: () => api.change({ battleDomain: 'all' }), text: 'Show all battles'
+      })
+    ));
+    return;
+  }
   if (is2d) inner.append(buildBattlesTable(store, api, war));
   else inner.append(buildBattlesList(store, api));
 }
@@ -205,12 +218,6 @@ function buildWarsList(store, api) {
   for (const vm of rows) {
     const raw = vm.war;
     const kind = raw.kind;
-    const attackers = raw.attackers;
-    const defenders = raw.defenders;
-    const att = attackers[0] || '—';
-    const def = defenders[0] || '—';
-    const tagsText = `${att}${attackers.length > 1 ? ` +${attackers.length - 1}` : ''} ⚔ ${def}${defenders.length > 1 ? ` +${defenders.length - 1}` : ''}`;
-    const fullTags = `Attackers: ${attackers.join(', ') || '—'} · Defenders: ${defenders.join(', ') || '—'}`;
     const n = vm.battles.length;
     const cls = 'row war-row'
       + (vm.i === sel ? ' is-selected' : '')
@@ -234,7 +241,7 @@ function buildWarsList(store, api) {
         h('span', { class: 'row-num', text: fmtNumber(vm.lossTotal) })
       ),
       h('span', { class: 'row-bottom' },
-        h('span', { class: 'row-tags', title: fullTags, text: tagsText }),
+        warSides(raw, 'row-tags'),
         h('span', { class: 'sep', 'aria-hidden': 'true', text: '·' }),
         h('span', { text: `${n} ${n === 1 ? 'battle' : 'battles'}` }),
         splitBar(vm.landLoss[0], vm.landLoss[1], {
@@ -259,8 +266,6 @@ function buildBattlesList(store, api) {
 
   for (const vm of rows) {
     const b = vm.battle;
-    const att = sideCountry(b.attacker);
-    const def = sideCountry(b.defender);
     const win = winnerTag(vm);
     const prov = provinceLabel(b.location);
     const cls = 'row battle-row'
@@ -278,12 +283,7 @@ function buildBattlesList(store, api) {
     },
       h('span', { class: 'row-top' },
         h('span', { class: 'row-name-wrap' },
-          vm.naval
-            ? h('span', { class: 'naval-mark', title: 'Naval battle' },
-                h('span', { 'aria-hidden': 'true', text: '⚓' }),
-                h('span', { class: 'sr-only', text: 'Naval battle: ' })
-              )
-            : null,
+          domainBadge(vm),
           h('span', { class: 'row-name', text: vm.name })
         ),
         h('span', { class: 'row-num', text: fmtNumber(vm.lossTotal) })
@@ -291,7 +291,7 @@ function buildBattlesList(store, api) {
       h('span', { class: 'row-bottom' },
         prov ? h('span', { text: prov }) : null,
         prov ? h('span', { class: 'sep', 'aria-hidden': 'true', text: '·' }) : null,
-        h('span', { class: 'row-tags', text: `${att} vs ${def}` }),
+        battleSides(b, 'row-tags'),
         h('span', { class: 'sep', 'aria-hidden': 'true', text: '·' }),
         h('span', { class: 'winner-tag', text: `${win} won` })
       )

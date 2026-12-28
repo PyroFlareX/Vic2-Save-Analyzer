@@ -120,6 +120,7 @@ export function createWarScene(resources, { model, store, w }) {
     tileScale: [1, 1],
     tilePos: new THREE.Vector3(),
     tileHidden: false,
+    layoutVisible: false,
     tileId: i,
     group: null
   }));
@@ -283,7 +284,7 @@ export function createWarScene(resources, { model, store, w }) {
         // Land blocks: surviving + lost
         if (meshes.blocks) {
           const base = p.i * 4 + s * 2;
-          if (!naval && size > 0 && h > 0.0001) {
+          if (p.layoutVisible && !naval && size > 0 && h > 0.0001) {
             const hLost = h * frac;
             const hSurv = h - hLost;
             if (hSurv > 0.0005) setInst(meshes.blocks, base, lx, 0.08 + yOff + hSurv / 2, tz, 0.56, hSurv, 0.8);
@@ -299,7 +300,7 @@ export function createWarScene(resources, { model, store, w }) {
         // Ember boundary line
         if (meshes.ember) {
           const base = p.i * 2 + s;
-          if (!naval && size > 0 && h > 0.0001) {
+          if (p.layoutVisible && !naval && size > 0 && h > 0.0001) {
             const hLost = h * frac;
             const hSurv = h - hLost;
             if (hSurv > 0.001 && hLost > 0.001) setInst(meshes.ember, base, lx, 0.08 + yOff + hSurv, tz, 0.585, 0.03, 0.825);
@@ -310,7 +311,7 @@ export function createWarScene(resources, { model, store, w }) {
         // Naval hull prism
         if (meshes.hull) {
           const base = p.i * 2 + s;
-          if (naval && size > 0 && h > 0.0001) {
+          if (p.layoutVisible && naval && size > 0 && h > 0.0001) {
             setInst(meshes.hull, base, tx + (s === 0 ? -0.52 : 0.52), 0.08 + yOff, tz, 0.82, h, 0.92, s === 0 ? IDENTITY_Q : ROT_PI_Q);
           } else hideInst(meshes.hull, base);
         }
@@ -318,25 +319,31 @@ export function createWarScene(resources, { model, store, w }) {
         // Flat disc for a side with no strength
         if (meshes.discs) {
           const base = p.i * 2 + s;
-          if (!(size > 0)) setInst(meshes.discs, base, tx + (s === 0 ? -0.5 : 0.5), 0.08 + yOff + 0.028, tz, 0.58, 0.05, 0.58);
+          if (p.layoutVisible && !(size > 0)) setInst(meshes.discs, base, tx + (s === 0 ? -0.5 : 0.5), 0.08 + yOff + 0.028, tz, 0.58, 0.05, 0.58);
           else hideInst(meshes.discs, base);
         }
       }
 
       // Winner pennant
       if (meshes.pennants) {
-        const ws = winnerSide(vm);
-        const h = p.h[ws];
-        const baseTop = 0.08 + (h > 0.05 ? h : 0.05);
-        const x = tx + (ws === 0 ? -0.58 : 0.58);
-        setInst(meshes.pennants, p.i, x, baseTop + yOff + 0.02, tz, 0.85, 0.85, 0.85);
+        if (!p.layoutVisible) hideInst(meshes.pennants, p.i);
+        else {
+          const ws = winnerSide(vm);
+          const h = p.h[ws];
+          const baseTop = 0.08 + (h > 0.05 ? h : 0.05);
+          const x = tx + (ws === 0 ? -0.58 : 0.58);
+          setInst(meshes.pennants, p.i, x, baseTop + yOff + 0.02, tz, 0.85, 0.85, 0.85);
+        }
       }
 
       // Lit tile edge on the winner's side
       if (meshes.edges) {
-        const ws = winnerSide(vm);
-        const x = tx + (ws === 0 ? -1.165 : 1.165);
-        setInst(meshes.edges, p.i, x, 0.085 + yOff, tz, 0.07, 0.06, 1.68);
+        if (!p.layoutVisible) hideInst(meshes.edges, p.i);
+        else {
+          const ws = winnerSide(vm);
+          const x = tx + (ws === 0 ? -1.165 : 1.165);
+          setInst(meshes.edges, p.i, x, 0.085 + yOff, tz, 0.07, 0.06, 1.68);
+        }
       }
 
       // Contact shadow
@@ -441,7 +448,14 @@ export function createWarScene(resources, { model, store, w }) {
     const linear = opts.scale === 'linear';
     const instant = !!opts.instant;
     const rows = Array.isArray(opts.rows) ? opts.rows : battles;
-    const validRows = rows.length === n && rows.every(r => r && r.battle && battles[r.i] === r) ? rows.slice() : battles.slice();
+    const validRows = rows.every(r => r && r.battle && battles[r.i] === r) ? rows.slice() : battles.slice();
+    const visibleIds = new Set(validRows.map(vm => vm.i));
+    for (const p of pieces) {
+      p.layoutVisible = visibleIds.has(p.i);
+      p.tileHidden = !p.layoutVisible;
+      p.group = null;
+      p.tileScale = [1, 1];
+    }
 
     // --- Domain maxima (war-side orientation) ---
     vmaxLand = 0; vmaxNaval = 0;
@@ -468,7 +482,6 @@ export function createWarScene(resources, { model, store, w }) {
       const cellW = maxW + 1.4, cellD = maxD + 1.4;
       const gCols = groupsArr.length ? Math.ceil(Math.sqrt(groupsArr.length * 1.6)) : 1;
       const gRows = Math.max(1, Math.ceil(groupsArr.length / gCols));
-      for (const p of pieces) { p.tileHidden = true; p.tileScale = [1, 1]; p.group = null; }
       groupsArr.forEach((g, gi) => {
         const gr = Math.floor(gi / gCols), gc = gi % gCols;
         g.x = (gc - (gCols - 1) / 2) * cellW;
@@ -515,6 +528,15 @@ export function createWarScene(resources, { model, store, w }) {
     // --- Heights, fractions, and animations ---
     for (const p of pieces) {
       const vm = p.vm;
+      if (!p.layoutVisible) {
+        p.sizeOwn[0] = p.sizeOwn[1] = 0;
+        p.lossOwn[0] = p.lossOwn[1] = 0;
+        p.h[0] = p.h[1] = p.hFrom[0] = p.hFrom[1] = p.hTo[0] = p.hTo[1] = 0;
+        p.hT = 1;
+        p.frac[0] = p.frac[1] = 0;
+        p.lift = p.liftTarget = 0;
+        continue;
+      }
       for (let s = 0; s < 2; s++) {
         const own = ownOf(vm, s);
         const size = vm.size?.[own] || 0;
@@ -554,14 +576,15 @@ export function createWarScene(resources, { model, store, w }) {
     if (n > 0) {
       for (let i = 0; i < n; i++) {
         const p = pieces[i];
-        if (meshes.tiles) meshes.tiles.userData.pickMap[i] = p.tileHidden ? -1 : p.tileId;
-        if (meshes.pennants) meshes.pennants.userData.pickMap[i] = i;
+        const visible = p.layoutVisible;
+        if (meshes.tiles) meshes.tiles.userData.pickMap[i] = visible && !p.tileHidden ? p.tileId : -1;
+        if (meshes.pennants) meshes.pennants.userData.pickMap[i] = visible ? i : -1;
         for (let s = 0; s < 2; s++) {
-          const hasSize = (p.sizeOwn[s] || 0) > 0;
-          const isLand = !p.naval && hasSize;
-          const isNaval = p.naval && hasSize;
+          const hasSize = visible && (p.sizeOwn[s] || 0) > 0;
+          const isLand = visible && !p.naval && hasSize;
+          const isNaval = visible && p.naval && hasSize;
           if (meshes.hull) meshes.hull.userData.pickMap[i * 2 + s] = isNaval ? i : -1;
-          if (meshes.discs) meshes.discs.userData.pickMap[i * 2 + s] = hasSize ? -1 : i;
+          if (meshes.discs) meshes.discs.userData.pickMap[i * 2 + s] = visible && !hasSize ? i : -1;
           if (meshes.blocks) {
             meshes.blocks.userData.pickMap[i * 4 + s * 2] = isLand ? i : -1;
             meshes.blocks.userData.pickMap[i * 4 + s * 2 + 1] = isLand ? i : -1;
@@ -575,6 +598,7 @@ export function createWarScene(resources, { model, store, w }) {
     extraLabels = [];
     for (let i = 0; i < n; i++) {
       const p = pieces[i];
+      if (!p.layoutVisible) continue;
       const vm = p.vm;
       let label = `${p.name} · ${fmtCompact(vm.lossTotal)}`;
       const noStrength = [0, 1].some(s => {
@@ -606,11 +630,12 @@ export function createWarScene(resources, { model, store, w }) {
         });
       }
     }
-    if (n === 0) {
+    const visibleCount = validRows.length;
+    if (visibleCount === 0) {
       extraLabels.push({
         id: null,
         position: new THREE.Vector3(0, 1.7, 1.6),
-        label: 'No battles recorded',
+        label: n === 0 ? 'No battles recorded' : 'No battles match this domain',
         priority: Infinity,
         always: true
       });
@@ -619,7 +644,7 @@ export function createWarScene(resources, { model, store, w }) {
     // --- Banners, table, bounds ---
     let minX = 0, maxX = 0, minZ = 0, maxZ = 0;
     let maxH = 0;
-    if (n > 0) {
+    if (visibleCount > 0) {
       minX = Infinity; maxX = -Infinity; minZ = Infinity; maxZ = -Infinity;
       if (layoutSort === 'province') {
         for (const g of groupsArr) {
@@ -627,19 +652,25 @@ export function createWarScene(resources, { model, store, w }) {
           minZ = Math.min(minZ, g.z - g.tileD / 2); maxZ = Math.max(maxZ, g.z + g.tileD / 2);
         }
       } else {
-        for (const p of pieces) {
+        for (const vm of validRows) {
+          const p = pieces[vm.i];
           minX = Math.min(minX, p.target.x - 1.2); maxX = Math.max(maxX, p.target.x + 1.2);
           minZ = Math.min(minZ, p.target.z - 0.9); maxZ = Math.max(maxZ, p.target.z + 0.9);
         }
       }
-      for (const p of pieces) maxH = Math.max(maxH, p.hTo[0], p.hTo[1]);
+      for (const vm of validRows) {
+        const p = pieces[vm.i];
+        maxH = Math.max(maxH, p.hTo[0], p.hTo[1]);
+      }
     } else {
       minX = -4; maxX = 4; minZ = -3; maxZ = 3;
     }
     const bannerZ = (minZ + maxZ) / 2;
     const leftBannerX = minX - 1.9;
     const rightBannerX = maxX + 1.9;
-    const empty = n === 0;
+    const empty = visibleCount === 0;
+    emptyPlate.visible = empty;
+    emptyBorder.visible = empty;
     const angle = empty ? 0.5 : 0.24;
     bannerMeshes[0].position.set(empty ? -2.7 : leftBannerX, 2.1, bannerZ);
     bannerMeshes[0].rotation.set(0, angle, 0);
@@ -745,7 +776,7 @@ export function createWarScene(resources, { model, store, w }) {
     if (firstLayout || !n) return;
     entrance.active = true;
     entrance.t = 0;
-    const vis = pieces.slice().sort((a, b) => a.i - b.i);
+    const vis = pieces.filter(p => p.layoutVisible).sort((a, b) => a.i - b.i);
     const count = vis.length;
     vis.forEach((p, idx) => { p.order = idx; p.delay = count > 1 ? (idx / (count - 1)) * 0.25 : 0; });
     writeMatrices();

@@ -51,6 +51,8 @@ async function main() {
   assert.equal(independence.name, 'American War of Independence');
   assert.equal(independence.start, '1.1.1');
   assert.equal(independence.firstDate, '1775.4.19');
+  assert.deepEqual(sample.wars.map(w => w.endDate), ['1783.9.3', '1836.6.4', '1836.9.3'],
+    'completed fixture wars end on their last participant removal');
   assert.deepEqual(independence.attackers, ['USA']);
   assert.deepEqual(independence.defenders, ['ENG']);
 
@@ -97,7 +99,18 @@ async function main() {
   const accentedWar = accentedSave.wars[accentedSave.wars.length - 1];
   assert.equal(accentedWar.name, 'Semeï', 'windows-1252 name decoded');
   assert.equal(accentedWar.firstDate, '', 'war without dated history has empty firstDate');
+  assert.equal(accentedWar.endDate, '1840.1.2', 'undated completed war falls back to action');
   assert.equal(accentedSave.economy.available, false, 'appended war keeps economy unavailable');
+
+  const datedWars = P.parseSave(`previous_war={ history={
+    1840.12.1={ name=postwar } 1840.10.2={ remove_defender=ENG } 1840.9.9={ remove_attacker=FRA }
+  } }
+  previous_war={ history={ 1840.12.1={ name=postwar } 1840.10.2={ rem_attacker=FRA } } }
+  previous_war={ history={ 1840.10.2={ name=late } 1840.9.9={ name=early } } action=1839.1.1 }
+  previous_war={ name=undated }
+  active_war={ history={ 1840.10.2={ rem_defender=ENG } } action=1839.1.1 }`).wars;
+  assert.deepEqual(datedWars.map(w => w.endDate), ['1840.10.2', '1840.10.2', '1840.10.2', '', ''],
+    'latest removal outranks later events; otherwise use chronological history and leave active wars open');
 
   // Compressed built-in example: full late-game Switzerland save with economy.
   const exampleRaw = zlib.gunzipSync(fs.readFileSync(path.join(root, 'site', 'example.v2.gz')));
@@ -108,6 +121,8 @@ async function main() {
   assert.equal(example.wars.length, 212, 'example war count');
   assert.equal(example.wars.filter(w => w.kind === 'active').length, 2, 'example active wars');
   assert.equal(example.wars.filter(w => w.kind === 'previous').length, 210, 'example previous wars');
+  assert.ok(example.wars.every(w => w.kind === 'active' ? w.endDate === '' : /^\d+\.\d+\.\d+$/.test(w.endDate)),
+    'only completed example wars have an end date');
   assert.equal(example.wars.reduce((n, w) => n + w.battles.length, 0), 1521, 'example battle count');
   const exampleEcon = example.economy;
   assert.equal(exampleEcon.available, true, 'example has economy data');
@@ -168,6 +183,21 @@ async function main() {
   assert.deepEqual(swiEntry.country, exampleEcon.country, 'SWI country entry matches legacy values');
   assert.deepEqual(swiEntry.production, exampleEcon.production, 'SWI production entry matches legacy values');
   assert.deepEqual(swiEntry.pops, exampleEcon.pops, 'SWI pops entry matches legacy values');
+  const swiPops = swiEntry.pops;
+  for (const group of [swiPops, ...swiPops.types]) {
+    const label = `SWI ${group.type || 'population'}`;
+    for (const field of ['ideology', 'issues']) {
+      const ids = Object.keys(group[field]);
+      assert.ok(ids.length && ids.every(id => /^\d+$/.test(id)), `${label} numeric ${field} IDs`);
+      near(sumNums(Object.values(group[field]), `${label} ${field}`), 100, `${label} ${field} percentages`, 0.01);
+    }
+    assert.ok(Number.isFinite(group.militancy), `${label} finite militancy`);
+    assert.ok(Number.isFinite(group.consciousness), `${label} finite consciousness`);
+  }
+  near(swiPops.ideology[6], 30.200124, 'SWI weighted ideology 6');
+  near(swiPops.issues[17], 27.361784, 'SWI weighted issue 17');
+  near(swiPops.militancy, 1.279096, 'SWI weighted militancy');
+  near(swiPops.consciousness, 4.174596, 'SWI weighted consciousness');
   assert.ok(exampleCountries.ENG, 'ENG country entry exists');
   assert.ok(exampleCountries.ENG.country, 'ENG has country block');
   assert.ok(exampleCountries.ENG.production, 'ENG has production');
@@ -358,6 +388,36 @@ async function main() {
   assert.ok(engEntry.production, 'ENG production exists without country block');
   eqNum(engEntry.production.factories.count, 0, 'ENG production factories empty');
   assert.deepEqual(engEntry.production.rgo.byGood, [], 'ENG production rgo empty');
+
+  for (const group of [pops, ...pops.types, engEntry.pops, ...engEntry.pops.types]) {
+    assert.deepEqual(group.ideology, {}, 'no ideology observations in fixture');
+    assert.deepEqual(group.issues, {}, 'no issue observations in fixture');
+    eqNum(group.militancy, 0, 'missing militancy');
+    eqNum(group.consciousness, 0, 'missing consciousness');
+  }
+
+  const political = P.parseSave(`player="JAP"
+    1={ owner=JAP farmers={ ideology={ 1=80 6=20 other=40 } issues={ 72=100 } mil=2 con=6 size=30 } }
+    2={ owner=JAP farmers={ size=10 ideology={ 6=100 } issues={ 2=100 3={ 4=20 } } mil=6 con=2 }
+        artisans={ size=40 ideology={ 1=100 } issues={ 2=100 } con=1 } }
+    3={ owner=ENG farmers={ size=0 ideology={ 6=100 } issues={ 2=100 } mil=5 con=3 } }
+  `).economy;
+  const politicalFarmers = political.pops.types.find(t => t.type === 'farmers');
+  assert.deepEqual(politicalFarmers.ideology, { 1: 60, 6: 40 }, 'sparse ideology weighted across provinces');
+  assert.deepEqual(politicalFarmers.issues, { 2: 25, 72: 75 }, 'only direct numeric issue entries count');
+  eqNum(politicalFarmers.militancy, 3, 'farmers weighted militancy');
+  eqNum(politicalFarmers.consciousness, 5, 'farmers weighted consciousness');
+  assert.deepEqual(political.pops.ideology, { 1: 80, 6: 20 }, 'ideology weighted across classes');
+  assert.deepEqual(political.pops.issues, { 2: 62.5, 72: 37.5 }, 'issues weighted across classes');
+  eqNum(political.pops.militancy, 1.5, 'missing militancy counts as zero');
+  eqNum(political.pops.consciousness, 3, 'national weighted consciousness');
+  const emptyPops = political.countries.ENG.pops;
+  for (const group of [emptyPops, emptyPops.types[0]]) {
+    assert.deepEqual(group.ideology, {}, 'zero-size POP has no ideology weight');
+    assert.deepEqual(group.issues, {}, 'zero-size POP has no issue weight');
+    eqNum(group.militancy, 0, 'zero-size militancy');
+    eqNum(group.consciousness, 0, 'zero-size consciousness');
+  }
 
   const economyText = fs.readFileSync(path.join(root, 'site', 'economy-sample.v2'), 'utf8');
   const economyFromText = P.parseSave(economyText);

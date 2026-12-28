@@ -20,21 +20,25 @@ Drop a `.v2` save onto the page to explore its wars, battles and armies, then sw
 
 ### ⚔️ War Cabinet
 
-- **Wars, campaigns and battles** in an interactive 3D table with army formations
-- **Casualties and strength** for each side, with unit comparisons
-- **Searchable ledger and dossiers**, plus a 2D Ledger mode
+- **Explore a campaign** on the 3D table with army formations or in the searchable 2D ledger. Filter battles to **All / Land / Naval** in either view.
+- **Sort wars** by first participant date, duration or attacker wins, and **sort battles** by domain or combined strength.
+- **Read the timelines** for war counts and land casualties by war start year, not by individual battle date. Campaign dossiers show duration, battles per belligerent and wins by side.
+- **Compare both sides** of a battle with charts of recorded strength, casualty or naval loss shares, and unit composition. Flag badges identify countries throughout the wars and economy views.
 
 ### 💰 Economy
 
-A **country-tag selector covers every tag** found in the save, with the player's country marked. The **Rankings** tab compares every tag across 15 categories, from treasury and budget to population, literacy and industrial output.
+Use the **Tag filter** to switch the country selector and rankings between **All tags** (default), **Active and alive**, and **Dead or inactive**. A tag counts as active if it has population, owned provinces or factories. The player and detected PUIR utility tags also count as active; enabling PUIR support excludes utility tags from rankings, not from the selector.
 
 | Tab | What you can inspect | 3D Observatory scene |
 | --- | --- | --- |
-| **Overview** | Budget, treasury, world ranking preview and headline figures | Overview diorama |
-| **Rankings** | All-tag rankings by category, world leader/median, and per-tag category comparison | Balance of Power |
-| **Prices** | World-market prices and price history | Market Tides |
-| **Production** | RGO and factory production | Industrial Skyline |
-| **Population** | Population classes and provinces | Social Stratigraphy |
+| **Overview** | Monthly budget history, treasury and world ranking preview | Overview diorama |
+| **Rankings** | Compare tags across 15 categories, with the leader, median and country breakdown | Balance of Power |
+| **Prices** | Goods icons, individual price histories and a market index (one unit per traded good with history, first common period = 100) | Market Tides |
+| **Production** | RGO, factory and artisan income, plus top producers | Industrial Skyline |
+| **Population** | POP class icons, provinces and political analysis by country or class: ideology shares, top issues, militancy and consciousness | Social Stratigraphy |
+| **Map** | World map colored by province owner. Select an owner in the legend to highlight its territory and inspect province count, population and RGO income. | Imperial Atlas, with markers sized by province count |
+
+Pie and donut charts show how totals break down. In 3D, **Overview**, **Production** and **Population** use pie wedges for income sources or population classes. **Rankings** shows each country's share of the displayed total for nonnegative, additive measures.
 
 The observatory is interactive: orbit, zoom, and click to select or navigate. The **Table (3D) / Ledger (2D)** switch works in both the wars and economy views: Ledger (2D) hides the 3D observatory and stacks the panels so the tables are easier to scan. Without WebGL2, the app starts in 2D mode and charts are shown instead.
 
@@ -126,10 +130,12 @@ flowchart LR
     D --> F["Economy dashboard<br/>+ 3D Observatory"]
 ```
 
-The parser in [`tools/vic2-parser/`](tools/vic2-parser/) is Rust with **no external crates**, compiled for `wasm32-unknown-unknown` into [`site/parser.wasm`](site/parser.wasm) (about 182 KB). It:
+The parser in [`tools/vic2-parser/`](tools/vic2-parser/) is Rust with **no external crates**, compiled for `wasm32-unknown-unknown` into [`site/parser.wasm`](site/parser.wasm). It:
 
 - reads **UTF-8** saves and falls back to **Windows-1252**
 - extracts active and previous wars, their battles and units, the save date and player tag
+- derives `endDate` for past wars from the last participant removal, falling back to the last dated history event and then the last action. Active wars leave `endDate` empty; their duration runs to the save date.
+- aggregates POP `ideology` and `issues` shares, consciousness (`con`) and militancy (`mil`) by country and class, weighted by population
 - extracts global market prices and economic data for **every country tag**, including global and country flags, factory funding injection fields (`injected_money`, `injected_days`), and the market's standing `demand` alongside Victoria 2's `real_demand`
 
 The site itself is plain HTML, CSS and JavaScript modules, served by [Cloudflare Workers Static Assets](https://developers.cloudflare.com/workers/static-assets/). It has no bundling step. On the production domain it loads Cloudflare Web Analytics for `vic2save.thelongcentury.com` (cookieless pageview and Core Web Vitals measurements); local development and tests never request it, and save contents stay in the browser.
@@ -143,6 +149,7 @@ The site itself is plain HTML, CSS and JavaScript modules, served by [Cloudflare
 │   ├── parser.js           # JavaScript wrapper around the WASM parser
 │   ├── parser.wasm         # Compiled parser
 │   ├── js/                 # Models, views, 3D war table and economy scenes
+│   ├── assets/             # Goods, POP and flag sprite sheets; province index map
 │   ├── styles.css, panels.css
 │   ├── vendor/             # Three.js bundle and license
 │   ├── fonts/              # Local fonts and licenses
@@ -209,6 +216,7 @@ npm run deploy
 ## 📌 Limitations
 
 - **Formations are schematic.** Their placement on the table is not a geographic position.
+- **The ownership map uses a bundled province layout.** Mods that change province IDs or boundaries may not line up with it.
 - **Land casualties and naval losses are separate** figures.
 - **Extract compressed saves first.** Your own files must be plain-text `.v2`; only the built-in example is decompressed by the app.
 - **The example needs `DecompressionStream`.** In a browser without it, open a local `.v2` file instead.
@@ -228,7 +236,8 @@ It is archived. It was built with CMake, Vulkan and Conan, and its economy analy
 
 - [Three.js](https://threejs.org/) r188 with OrbitControls, MIT ([license](site/vendor/LICENSE-three.txt))
 - [Libre Caslon Display](site/fonts/OFL-libre-caslon-display.txt) and [Alegreya Sans](site/fonts/OFL-alegreya-sans.txt), SIL Open Font License
+- The bundled sprite sheets for goods, POP types and country flags, and the province index map, were derived from a local Victoria 2 installation.
 
-This project is released under the [MIT License](LICENSE), © 2021 PyroFlareX.
+The analyzer code is released under the [MIT License](LICENSE), © 2021 PyroFlareX.
 
 *Victoria 2 is a Paradox Interactive game. This is an unofficial community tool.*

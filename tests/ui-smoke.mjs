@@ -121,6 +121,10 @@ async function main() {
     const totals = await page.evaluate(() => window.__vic2.model.totals);
     assert.deepEqual(totals, { wars: 3, active: 0, previous: 3, battles: 5, land: 247318, naval: 6, empty: 2 });
     assert.match(await page.innerText('#summary'), /sample\.v2 · 3 wars · 5 battles/);
+    const warSorts = await page.locator('#sort option').evaluateAll(options => options.map(o => o.value));
+    for (const sort of ['firstDate', 'duration', 'wins']) {
+      assert.ok(warSorts.includes(sort), `war sort ${sort} present`);
+    }
 
     const render = await page.evaluate(() => {
       const info = window.__vic2.stage?.renderer.info.render;
@@ -150,6 +154,30 @@ async function main() {
     await settle(page);
     assert.equal(await page.evaluate(() => window.__vic2.store.route.w), 2);
     assert.match(await page.innerText('#dossier'), /247,318/);
+    assert.match(await page.innerText('#dossier'), /143 days · through September 3, 1836/i);
+    assert.ok(await page.locator('#dossier .chart-figure').count() >= 1, 'campaign charts');
+    const battleSorts = await page.locator('#war-sort option').evaluateAll(options => options.map(o => o.value));
+    for (const sort of ['domain', 'strength', 'name', 'winner', 'casualties', 'province']) {
+      assert.ok(battleSorts.includes(sort), `battle sort ${sort} present`);
+    }
+    const battleRows = page.locator('#ledger .battle-row');
+    assert.equal(await battleRows.count(), 5);
+    assert.equal(await page.locator('#ledger button[data-fk^="domain-"]').count(), 3);
+    await page.click('[data-fk="domain-naval"]');
+    await page.waitForFunction(() => window.__vic2.store.battleDomain === 'naval' &&
+      document.querySelectorAll('#ledger .battle-row').length === 1);
+    assert.match(await battleRows.innerText(), /Coast of Holland/);
+    const visibleLabels = page.locator('#labels .piece-label:visible');
+    await visibleLabels.filter({ hasText: 'Coast of Holland' }).first().waitFor();
+    await settle(page);
+    const navalLabels = (await visibleLabels.allTextContents()).join(' ');
+    assert.match(navalLabels, /Coast of Holland/);
+    assert.doesNotMatch(navalLabels, /Ghent|Antwerp/, 'naval filter hides land labels on the 3D table');
+    await page.click('[data-fk="domain-land"]');
+    await page.waitForFunction(() => document.querySelectorAll('#ledger .battle-row').length === 4);
+    assert.doesNotMatch((await battleRows.allInnerTexts()).join(' '), /Coast of Holland/);
+    await page.click('[data-fk="domain-all"]');
+    await page.waitForFunction(() => document.querySelectorAll('#ledger .battle-row').length === 5);
 
     await page.evaluate(() => { location.hash = '#/war/2/battle/0'; });
     await page.waitForSelector('body[data-view="battle"]');
@@ -160,6 +188,11 @@ async function main() {
     });
     assert.deepEqual(battle, { name: 'Antwerp', size: [187815, 132600], loss: [83113, 85476], won: true });
     assert.match(await page.innerText('#dossier'), /83,113/);
+    assert.ok(await page.locator('#dossier .chart-figure').count() >= 2, 'battle charts');
+    assert.ok(await page.locator('#dossier .chart-pie').count() >= 1, 'battle breakdown pie');
+    assert.ok(await page.locator('#dossier .flagged-tag').count() >= 2, 'both sides flagged');
+    assert.match(await page.innerText('#dossier'), /Participation/i);
+    assert.match(await page.innerText('#dossier'), /Unit families · both sides/i);
 
     // Back/forward navigation.
     await page.goBack();
@@ -171,6 +204,7 @@ async function main() {
     await page.click('#ledger-mode');
     await page.waitForSelector('body[data-mode="2d"]');
     assert.equal(await page.evaluate(() => window.__vic2.stage === null), true);
+    assert.equal(await page.locator('#ledger .battles-table tbody tr').count(), 5, '2D battle ledger');
     await page.click('#table-mode');
     await page.waitForFunction(() => window.__vic2.stage && document.body.dataset.mode === '3d');
 
@@ -250,6 +284,54 @@ async function main() {
     assert.ok(overviewStats.drawCalls <= 100, `economy overview draw calls in budget (${overviewStats.drawCalls})`);
     assert.match(await page.innerText('#economy-dashboard'), /7,776,801/);
     assert.match(await page.innerText('.econ-obs-title'), /Economic Observatory/);
+    assert.ok(await page.locator('#economy-dashboard .good-icon:not(.is-fallback)').count() > 0, 'overview goods icons');
+    assert.ok(await page.locator('#economy-dashboard .flag-badge:not(.is-fallback)').count() > 0, 'overview flags');
+    assert.ok(await page.locator('#economy-dashboard .chart-figure').count() > 0, 'overview charts');
+    assert.ok(await page.locator('#economy-dashboard .chart-title').filter({ hasText: 'Monthly budget history' }).isVisible(),
+      'monthly budget history chart');
+
+    // Political indicators and charts for the example player, Switzerland.
+    await page.click('#econ-tab-pops');
+    await page.waitForSelector('#econ-politics');
+    const politics = await page.innerText('#econ-politics');
+    assert.match(politics, /Militancy\s*1\.28/i);
+    assert.match(politics, /Consciousness\s*4\.17/i);
+    assert.match(politics, /Ideology/i);
+    assert.match(politics, /Liberal\s*32\.0%/i);
+    assert.match(politics, /Top issues/i);
+    assert.ok(await page.locator('#econ-politics .chart-slice').count() >= 1, 'ideology slices');
+    assert.ok(await page.locator('#econ-politics .chart-bar-row').count() >= 1, 'top issue bars');
+    assert.ok(await page.locator('#econ-rows .pop-icon:not(.is-fallback)').count() > 0, 'pop class icons');
+
+    // The map legend changes both the selected country and its ownership dossier.
+    await page.click('#econ-tab-map');
+    await page.waitForFunction(() => window.__vic2.store.route.section === 'map');
+    await page.waitForSelector('canvas#econ-map[width][height]', { state: 'visible' });
+    await page.waitForSelector('.econ-observatory[data-section="map"] canvas', { state: 'visible' });
+    await page.waitForFunction(() => window.__vic2.economy3d?.stats().drawCalls > 0);
+    assert.match(await page.innerText('.econ-obs-title'), /Imperial Atlas/);
+    assert.equal(await page.inputValue('#econ-tag-filter'), 'all');
+    assert.equal(await page.locator('#econ-rows .econ-row-map').count(), 23);
+    await page.click('.econ-row-map[data-tag="ENG"]');
+    await page.waitForFunction(() => window.__vic2.store.economyTag === 'ENG');
+    assert.match(await page.innerText('#dossier-title'), /ENG\s*·\s*Province ownership/i);
+    assert.match(await page.innerText('#dossier'), /Provinces\s*313\b/i);
+
+    // The map canvas must not intercept clicks on the other tabs.
+    await page.click('#econ-tab-rankings');
+    await page.waitForFunction(() => window.__vic2.store.route.section === 'rankings');
+    assert.equal(await page.inputValue('#econ-tag-filter'), 'all');
+    assert.equal(await page.locator('#econ-rows .econ-row').count(), 309, 'all tags by default');
+    for (const [filter, expected] of [['active', 23], ['dead', 286], ['all', 309]]) {
+      await page.selectOption('#econ-tag-filter', filter);
+      await page.waitForFunction(({ filter, expected }) => window.__vic2.store.tagFilter === filter &&
+        document.querySelectorAll('#econ-rows .econ-row').length === expected, { filter, expected });
+      if (filter === 'active') assert.match(await page.innerText('#econ-rank-controls'), /Save: 23 active · 286 inactive/);
+    }
+    await page.click('#econ-tab-overview');
+    await page.waitForFunction(() => window.__vic2.store.route.section === 'overview');
+    await page.selectOption('#econ-tag', 'SWI');
+    await page.waitForFunction(() => window.__vic2.store.economyTag === 'SWI');
 
     // PUIR tag/flag analysis is opt-in; the built-in example is a PUIR save.
     assert.equal(await page.locator('#econ-puir').count(), 1, 'PUIR checkbox present in the economy panel');
@@ -340,6 +422,8 @@ async function main() {
     const priceContext = await page.innerText('#econ-puir-context');
     assert.match(priceContext, /World Bank buys excess RGO goods/i);
     assert.match(priceContext, /Precious metal is Victoria II's money good/i);
+    assert.ok(await page.locator('#econ-rows .econ-row .good-icon:not(.is-fallback)').count() > 0, 'price row goods icons');
+    assert.ok(await page.locator('#economy-dashboard .chart-figure').count() >= 2, 'market index and top movers');
     await page.fill('#econ-search', 'cattle');
     await page.waitForFunction(() => document.querySelectorAll('#econ-rows .econ-row').length === 1);
     await page.click('#econ-rows .econ-row');
@@ -378,6 +462,7 @@ async function main() {
     await page.waitForFunction(() =>
       window.__vic2.store.route.section === 'rankings' &&
       document.body.dataset.economySection === 'rankings');
+    assert.equal(await page.inputValue('#econ-tag-filter'), 'all', 'PUIR rankings use all tags');
     await page.waitForFunction(() =>
       window.__vic2.store.rows.length === 307 &&
       /307 of 307/.test(document.querySelector('#econ-count')?.textContent || ''));
@@ -650,6 +735,8 @@ async function main() {
     assert.doesNotMatch(await page.innerText('#economy-dashboard'), /Foreign/, 'foreign province no longer shown');
 
     // Share link: uploads a compressed analysis snapshot and a recipient page reconstructs the save.
+    await page.selectOption('#econ-tag-filter', 'active');
+    await page.waitForFunction(() => window.__vic2.store.tagFilter === 'active');
     assert.equal(await page.evaluate(() => document.querySelector('#share-link').disabled), false, 'share enabled after loading a save');
     await page.click('#share-link');
     await page.waitForFunction(() => {
@@ -677,6 +764,9 @@ async function main() {
         window.__vic2.store.economyTag === 'JAP', null, { timeout: 30000 });
       assert.equal(await sharedPage.evaluate(() => window.__vic2.model.economy.available), true);
       assert.equal(await sharedPage.evaluate(() => window.__vic2.model.economy.pops.total), 1700);
+      assert.equal(await sharedPage.evaluate(() => window.__vic2.store.tagFilter), 'active');
+      assert.equal(await sharedPage.inputValue('#econ-tag-filter'), 'active');
+      assert.equal(await sharedPage.locator('#econ-rows .econ-row').count(), 2, 'shared JAP population rows');
       assert.match(await sharedPage.innerText('#save-info'), /JAP/);
       assert.match(await sharedPage.innerText('#economy-dashboard'), /1,700/);
       assert.match(await sharedPage.innerText('.econ-obs-title'), /Social Stratigraphy/);
@@ -686,6 +776,7 @@ async function main() {
     }
 
     // Rankings section: all-tag comparison menu, rows, 3D scene, dossier and inspect action.
+    await page.selectOption('#econ-tag-filter', 'all');
     await page.click('#econ-tab-rankings');
     await page.waitForFunction(() =>
       window.__vic2.store.route.view === 'economy' &&
@@ -784,7 +875,7 @@ async function main() {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.click('#list-tab');
     await page.waitForFunction(() => document.body.dataset.tab === 'list');
-    for (const [section, tab] of [['rankings', '#econ-tab-rankings'], ['prices', '#econ-tab-prices'], ['production', '#econ-tab-production'], ['pops', '#econ-tab-pops']]) {
+    for (const [section, tab] of [['rankings', '#econ-tab-rankings'], ['prices', '#econ-tab-prices'], ['production', '#econ-tab-production'], ['pops', '#econ-tab-pops'], ['map', '#econ-tab-map']]) {
       await page.click(tab);
       await page.waitForFunction(expected => document.body.dataset.economySection === expected, section);
       await settle(page);
@@ -930,6 +1021,10 @@ async function main() {
       assert.equal(await fallbackPage.locator('.econ-observatory-slot, .econ-observatory').count(), 0, '2D economy omits the observatory slot without WebGL2');
       assert.match(await fallbackPage.innerText('#notice'), /WebGL2/);
       assert.equal(fallbackRequests.some(url => url.endsWith('/three.bundle.min.js')), false, 'Three bundle not requested for economy fixture');
+      await fallbackPage.click('#econ-tab-map');
+      await fallbackPage.waitForSelector('canvas#econ-map[width][height]', { state: 'visible' });
+      assert.equal(await fallbackPage.locator('.econ-observatory canvas').count(), 0, 'map works without a 3D canvas');
+      assert.equal(fallbackRequests.some(url => url.endsWith('/three.bundle.min.js')), false, 'Three bundle not requested for map fallback');
       await fallbackPage.click('#econ-tab-rankings');
       await fallbackPage.waitForFunction(() =>
         window.__vic2.store.route.section === 'rankings' &&

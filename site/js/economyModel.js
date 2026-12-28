@@ -1,6 +1,8 @@
 // Economy view-model: normalizes the parser's `economy` section into values
 // that the dashboard and dossier can render without defensive checks.
 
+import { ownershipStats } from './worldMap.js';
+
 const order = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
 
 const num = (value, fallback = 0) => {
@@ -138,7 +140,8 @@ export const ECONOMY_SECTIONS = [
   { id: 'rankings', label: 'Rankings', hash: '#/economy/rankings' },
   { id: 'prices', label: 'Prices', hash: '#/economy/prices' },
   { id: 'production', label: 'Production', hash: '#/economy/production' },
-  { id: 'pops', label: 'Population', hash: '#/economy/pops' }
+  { id: 'pops', label: 'Population', hash: '#/economy/pops' },
+  { id: 'map', label: 'Map', hash: '#/economy/map' }
 ];
 
 export function economySection(id) {
@@ -161,7 +164,11 @@ export function economySortOptions(section) {
     return [
       { value: 'price', label: 'Price' },
       { value: 'change', label: 'Change' },
+      { value: 'changePct', label: 'Change (%)' },
       { value: 'supply', label: 'Supply' },
+      { value: 'demand', label: 'Demand' },
+      { value: 'realDemand', label: 'Real demand' },
+      { value: 'excessDemand', label: 'Excess demand' },
       { value: 'name', label: 'Good' }
     ];
   }
@@ -169,6 +176,8 @@ export function economySortOptions(section) {
     return [
       { value: 'income', label: 'Income' },
       { value: 'workers', label: 'Workers' },
+      { value: 'levels', label: 'Factory levels' },
+      { value: 'count', label: 'Factory count' },
       { value: 'name', label: 'Name' }
     ];
   }
@@ -177,6 +186,9 @@ export function economySortOptions(section) {
       { value: 'population', label: 'Population' },
       { value: 'literacy', label: 'Literacy' },
       { value: 'money', label: 'Money' },
+      { value: 'militancy', label: 'Militancy' },
+      { value: 'consciousness', label: 'Consciousness' },
+      { value: 'everydayNeeds', label: 'Everyday needs' },
       { value: 'name', label: 'Class' }
     ];
   }
@@ -205,7 +217,7 @@ function normalizeMarket(raw) {
       history.length > 1 ? history[history.length - 2] : price);
     const change = finiteOr(item.change, price - previous);
     const changePct = finiteOr(item.changePct ?? item.change_pct ?? item.changePercent,
-      previous ? (change / previous) * 100 : 0);
+      previous ? num((change / previous) * 100) : 0);
     const demand = num(item.demand);
     const realDemand = finiteOr(item.realDemand ?? item.real_demand, demand);
     return {
@@ -505,6 +517,17 @@ function normalizeProvinces(raw) {
   });
 }
 
+// Political distributions use the save's numeric IDs and percentage points (0–100).
+function politicalShares(raw) {
+  const shares = {};
+  if (raw && typeof raw === 'object') {
+    for (const [id, value] of Object.entries(raw)) {
+      if (/^\d+$/.test(id)) shares[id] = num(value);
+    }
+  }
+  return shares;
+}
+
 function normalizePops(raw) {
   const source = raw && typeof raw === 'object' ? raw : {};
   const rawTypes = Array.isArray(source.types) ? source.types : [];
@@ -520,6 +543,10 @@ function normalizePops(raw) {
       pops: num(item.pops ?? item.population ?? item.size),
       literacy: num(item.literacy),
       money: num(item.money),
+      ideology: politicalShares(item.ideology),
+      issues: politicalShares(item.issues),
+      militancy: num(item.militancy),
+      consciousness: num(item.consciousness),
       everydayNeeds: num(item.everydayNeeds ?? item.everyday_needs),
       luxuryNeeds: num(item.luxuryNeeds ?? item.luxury_needs)
     };
@@ -534,6 +561,10 @@ function normalizePops(raw) {
     total,
     literacy: finiteOr(source.literacy, weighted('literacy')),
     money: finiteOr(source.money, types.reduce((sum, item) => sum + item.money, 0)),
+    ideology: politicalShares(source.ideology),
+    issues: politicalShares(source.issues),
+    militancy: finiteOr(source.militancy, weighted('militancy')),
+    consciousness: finiteOr(source.consciousness, weighted('consciousness')),
     everydayNeeds: finiteOr(source.everydayNeeds ?? source.everyday_needs, weighted('everydayNeeds')),
     luxuryNeeds: finiteOr(source.luxuryNeeds ?? source.luxury_needs, weighted('luxuryNeeds')),
     types,
@@ -853,7 +884,23 @@ export function puirAnalysis(economy) {
   return result;
 }
 
-export function economyTags(economy, fallbackPlayer = '') {
+export function tagFilter(value) {
+  return value === 'active' || value === 'dead' ? value : 'all';
+}
+
+export function tagActive(economy, tag, fallbackPlayer = '', utilityTags = puirAnalysis(economy).utilityTags) {
+  const entry = economy?.countries?.[tag];
+  return tag === (text(economy?.player) || text(fallbackPlayer)) || utilityTags.includes(tag) ||
+    entry?.pops?.total > 0 || entry?.pops?.provinces?.length > 0 || entry?.production?.factories?.count > 0;
+}
+
+function matchingTags(economy, filter, fallbackPlayer = '') {
+  if (filter === 'all') return () => true;
+  const utilityTags = puirAnalysis(economy).utilityTags;
+  return tag => tagActive(economy, tag, fallbackPlayer, utilityTags) === (filter === 'active');
+}
+
+export function economyTags(economy, fallbackPlayer = '', filter = 'all') {
   const player = text(economy?.player) || text(fallbackPlayer);
   const tags = new Set();
   if (player) tags.add(player);
@@ -862,44 +909,45 @@ export function economyTags(economy, fallbackPlayer = '') {
     const value = text(tag);
     if (value) tags.add(value);
   }
-  const rest = Array.from(tags)
-    .filter(tag => tag !== player)
-    .sort((a, b) => order.compare(a, b));
-  return player ? [player, ...rest] : rest;
+  const matches = matchingTags(economy, tagFilter(filter), fallbackPlayer);
+  return Array.from(tags).filter(matches).sort((a, b) =>
+    a === player ? -1 : b === player ? 1 : order.compare(a, b));
 }
 
-export function resolveEconomyTag(economy, requested, fallbackPlayer = '') {
-  const tags = economyTags(economy, fallbackPlayer);
+export function resolveEconomyTag(economy, requested, fallbackPlayer = '', filter = 'all') {
+  const tags = economyTags(economy, fallbackPlayer, filter);
   const want = text(requested);
   if (want && tags.includes(want)) return want;
   if (want) {
     const upper = want.toUpperCase();
     if (tags.includes(upper)) return upper;
   }
-  const player = text(economy?.player) || text(fallbackPlayer);
-  if (player && tags.includes(player)) return player;
-  return tags[0] || player || '';
+  return tags[0] || '';
 }
 
 export function economyForStore(store) {
   const economy = store?.model?.economy;
   if (!economy || typeof economy !== 'object') return null;
   const fallbackPlayer = store?.model?.player || '';
-  const tag = resolveEconomyTag(economy, store?.economyTag, fallbackPlayer);
+  const filter = tagFilter(store?.tagFilter);
+  const tag = resolveEconomyTag(economy, store?.economyTag, fallbackPlayer, filter);
   const player = text(economy.player) || text(fallbackPlayer);
   const countries = economy.countries && typeof economy.countries === 'object' ? economy.countries : {};
   const hasCountries = Object.keys(countries).length > 0;
   const entry = hasCountries && tag && countries[tag] && typeof countries[tag] === 'object'
     ? countries[tag]
     : null;
-  const useLegacy = !hasCountries || (!entry && (!tag || tag === player));
+  const useLegacy = filter !== 'dead' && (!hasCountries || (!entry && tag === player));
   const pick = key => entry
     ? (entry[key] ?? null)
     : useLegacy ? (economy[key] ?? null) : null;
   const view = {
     ...economy,
+    player,
+    tagFilter: filter,
+    rankingTagFilter: filter,
     selectedTag: tag,
-    isPlayer: !tag || tag === player,
+    isPlayer: tag === player && filter !== 'dead',
     tag,
     rankingMetric: resolveRankingMetric(store?.economySort),
     country: pick('country'),
@@ -931,23 +979,24 @@ export function rankingEntries(economy) {
   const excludeList = Array.isArray(excludeRaw)
     ? excludeRaw
     : excludeRaw instanceof Set ? Array.from(excludeRaw) : [];
-  const excludeKey = excludeList.length ? excludeList.slice().sort().join(',') : '';
+  const filter = tagFilter(economy?.rankingTagFilter);
+  const filterKey = `${filter}:${text(economy?.player)}:${excludeList.slice().sort().join(',')}`;
   if (cacheKey) {
     const bucket = rankingCache.get(cacheKey);
-    if (bucket && bucket.has(excludeKey)) return bucket.get(excludeKey);
+    if (bucket?.has(filterKey)) return bucket.get(filterKey);
   }
   const excluded = new Set(excludeList);
+  const matches = matchingTags(economy, filter);
 
   let pairs;
   if (rawKeys.length) {
     pairs = rawKeys
-      .slice()
+      .filter(tag => !excluded.has(tag) && matches(tag))
       .sort((a, b) => order.compare(a, b))
-      .filter(tag => !excluded.has(tag))
       .map(tag => [tag, countries[tag]]);
   } else {
     const player = text(economy?.player) || text(economy?.country?.tag) || '—';
-    const skip = player !== '—' && excluded.has(player);
+    const skip = filter === 'dead' || excluded.has(player);
     pairs = !skip && (player !== '—' || economy?.country || economy?.production || economy?.pops)
       ? [[player, { tag: player, country: economy?.country ?? null, production: economy?.production ?? null, pops: economy?.pops ?? null }]]
       : [];
@@ -1034,7 +1083,7 @@ export function rankingEntries(economy) {
       bucket = new Map();
       rankingCache.set(cacheKey, bucket);
     }
-    bucket.set(excludeKey, entries);
+    bucket.set(filterKey, entries);
   }
   return entries;
 }
@@ -1169,6 +1218,11 @@ export function economyRowsFor(store) {
   const section = route.section || 'overview';
   if (section === 'overview') return [];
   if (section === 'rankings') return rankingRowsFor(store, economy);
+  if (section === 'map') {
+    // Every mapped owner has at least one province, so none can be inactive.
+    if (economy.tagFilter === 'dead') return [];
+    return ownershipStats(economy).map((owner, i) => ({ ...owner, i, kind: 'owner', name: owner.tag }));
+  }
 
   let rows;
   if (section === 'prices') rows = priceRows(economy);
@@ -1188,7 +1242,7 @@ export function economyRowsFor(store) {
     if (key === 'name') {
       diff = order.compare(String(a.name ?? ''), String(b.name ?? ''));
     } else {
-      diff = (Number(b[key]) || 0) - (Number(a[key]) || 0);
+      diff = num(b[key]) - num(a[key]);
     }
     if (!diff) diff = a.i - b.i;
     return reverse ? -diff : diff;

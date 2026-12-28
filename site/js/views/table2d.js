@@ -3,12 +3,12 @@
 
 import {
   h, fmtNumber, splitBar, dateLabel, statusLabel, sideCountry, winnerTag,
-  provinceLabel, effectiveSelected
+  provinceLabel, effectiveSelected, flaggedTag
 } from '../dom.js';
 import { prettyGoal } from '../model.js';
 
 // The model's natural order for these keys is descending; the rest ascend.
-const DESCENDING = new Set(['casualties', 'action', 'battles']);
+const DESCENDING = new Set(['casualties', 'action', 'battles', 'duration', 'wins', 'strength']);
 
 function sortTh(label, key, sort, reverse, fk, onClick, extraClass) {
   const active = sort === key;
@@ -36,12 +36,23 @@ function rowHandlers(vm, api) {
   };
 }
 
-function belligerentText(war) {
-  const attackers = war.attackers;
-  const defenders = war.defenders;
-  const a = attackers[0] || '—';
-  const d = defenders[0] || '—';
-  return `${a}${attackers.length > 1 ? '…' : ''} ⚔ ${d}${defenders.length > 1 ? '…' : ''}`;
+export function warSides({ attackers, defenders }, cls) {
+  const title = `Attackers: ${attackers.join(', ') || '—'} · Defenders: ${defenders.join(', ') || '—'}`;
+  return h('span', { class: cls, title },
+    flaggedTag(attackers[0]), attackers.length > 1 ? ` +${attackers.length - 1}` : '',
+    ' ⚔ ', flaggedTag(defenders[0]), defenders.length > 1 ? ` +${defenders.length - 1}` : ''
+  );
+}
+
+export function battleSides({ attacker, defender }, cls) {
+  return h('span', { class: cls }, flaggedTag(sideCountry(attacker)), ' vs ', flaggedTag(sideCountry(defender)));
+}
+
+export function domainBadge(vm) {
+  return h('span', {
+    class: 'chip domain-badge ' + (vm.naval ? 'naval-mark' : 'land-mark'),
+    text: vm.naval ? 'Naval' : 'Land'
+  });
 }
 
 export function buildWarsTable(store, api) {
@@ -60,8 +71,11 @@ export function buildWarsTable(store, api) {
       sortTh('Status', 'status', sort, reverse, 'th-war-status', changeSort('status')),
       h('th', { scope: 'col', text: 'Belligerents' }),
       sortTh('War goal', 'goal', sort, reverse, 'th-war-goal', changeSort('goal')),
+      sortTh('First date', 'firstDate', sort, reverse, 'th-war-firstDate', changeSort('firstDate')),
       sortTh('Last action', 'action', sort, reverse, 'th-war-action', changeSort('action')),
+      sortTh('Duration (days)', 'duration', sort, reverse, 'th-war-duration', changeSort('duration'), 'num'),
       sortTh('Battles', 'battles', sort, reverse, 'th-war-battles', changeSort('battles'), 'num'),
+      sortTh('Attacker wins', 'wins', sort, reverse, 'th-war-wins', changeSort('wins'), 'num'),
       sortTh('Land casualties', 'casualties', sort, reverse, 'th-war-casualties', changeSort('casualties'), 'num')
     )
   );
@@ -87,10 +101,16 @@ export function buildWarsTable(store, api) {
           statusLabel(kind)
         )
       ),
-      h('td', { class: 'cell-sides', text: belligerentText(raw) }),
+      h('td', { class: 'cell-sides' }, warSides(raw)),
       h('td', { class: 'cell-goal', title: raw.wargoal || null, text: prettyGoal(raw.wargoal) }),
+      h('td', { text: dateLabel(raw.firstDate) }),
       h('td', { text: dateLabel(raw.start) }),
+      h('td', {
+        class: 'num', text: vm.duration == null ? '—' : fmtNumber(vm.duration),
+        title: raw.kind === 'active' ? 'Through the save date' : raw.endDate ? 'Through the last participant removal' : 'Through the last recorded action only'
+      }),
       h('td', { class: 'num', text: fmtNumber(vm.battles.length) }),
+      h('td', { class: 'num', text: fmtNumber(vm.wins[0]), title: `Defender wins: ${fmtNumber(vm.wins[1])}` }),
       h('td', { class: 'num cell-cas' },
         h('span', { class: 'cas-wrap' },
           h('span', { class: 'cas-num', text: fmtNumber(vm.lossTotal) }),
@@ -125,9 +145,11 @@ export function buildBattlesTable(store, api, war) {
   const thead = h('thead', null,
     h('tr', null,
       sortTh('Battle', 'name', sort, reverse, 'th-battle-name', changeSort('name')),
+      sortTh('Domain', 'domain', sort, reverse, 'th-battle-domain', changeSort('domain')),
       sortTh('Province', 'province', sort, reverse, 'th-battle-province', changeSort('province')),
       h('th', { scope: 'col', text: 'Sides' }),
       sortTh('Result', 'winner', sort, reverse, 'th-battle-winner', changeSort('winner')),
+      sortTh('Strength', 'strength', sort, reverse, 'th-battle-strength', changeSort('strength'), 'num'),
       sortTh('Casualties', 'casualties', sort, reverse, 'th-battle-casualties', changeSort('casualties'), 'num')
     )
   );
@@ -143,17 +165,13 @@ export function buildBattlesTable(store, api, war) {
       ...rowHandlers(vm, api)
     },
       h('td', { class: 'cell-name' },
-        h('a', { class: 'row-link', href: `#/war/${war.i}/battle/${vm.i}`, text: vm.name }),
-        vm.naval
-          ? h('span', { class: 'naval-mark', title: 'Naval battle' },
-              h('span', { 'aria-hidden': 'true', text: '⚓' }),
-              h('span', { class: 'sr-only', text: ' naval' })
-            )
-          : null
+        h('a', { class: 'row-link', href: `#/war/${war.i}/battle/${vm.i}`, text: vm.name })
       ),
+      h('td', null, domainBadge(vm)),
       h('td', { text: provinceLabel(b.location) || '—' }),
-      h('td', { class: 'cell-sides', text: `${sideCountry(b.attacker)} vs ${sideCountry(b.defender)}` }),
+      h('td', { class: 'cell-sides' }, battleSides(b)),
       h('td', { class: 'cell-winner', text: `${winnerTag(vm)} won` }),
+      h('td', { class: 'num', text: vm.units.length ? fmtNumber(vm.strength) : '—' }),
       h('td', { class: 'num cell-cas' },
         h('span', { class: 'cas-wrap' },
           h('span', { class: 'cas-num', text: fmtNumber(vm.lossTotal) }),

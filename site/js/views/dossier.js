@@ -4,9 +4,10 @@
 
 import {
   h, fmtNumber, fmtPct, dateLabel, statusLabel, splitBar,
-  battleTitle, sideCountry, winnerTag, provinceLabel, effectiveSelected
+  battleTitle, sideCountry, winnerTag, provinceLabel, effectiveSelected, flaggedTag
 } from '../dom.js';
 import { prettyGoal, rowsFor } from '../model.js';
+import { barChart, pieChart, timelineChart } from '../charts.js';
 
 export function renderDossier(store, api) {
   const route = store.route;
@@ -62,6 +63,58 @@ function pagerButton(dir, text, disabled, label, onClick) {
   });
 }
 
+function sideShares(title, [attacker, defender]) {
+  return pieChart([
+    { label: 'Attackers', value: attacker, color: 'var(--attacker)' },
+    { label: 'Defenders', value: defender, color: 'var(--defender)' }
+  ], { title, label: title, donut: true, format: fmtNumber });
+}
+
+function domainCharts(total, naval, landLoss, navalLoss) {
+  if (!total) return h('p', { class: 'muted', text: 'No battles recorded in this war.' });
+  const chart = (title, landValue, navalValue) => pieChart([
+    { label: 'Land', value: landValue, color: 'var(--brass)' },
+    { label: 'Naval', value: navalValue, color: 'var(--defender)' }
+  ], { title, label: title, format: fmtNumber });
+  return h('section', { class: 'dossier-section' },
+    h('h3', { class: 'eyebrow', text: 'Land and naval battles' }),
+    chart('Battles by domain', total - naval, naval),
+    chart('Recorded losses by domain', landLoss, navalLoss),
+    navalLoss && landLoss ? h('p', { class: 'muted', text: 'Land casualties and naval losses use different units. Shares compare the raw counts in the save.' }) : null
+  );
+}
+
+function warTimelines(wars) {
+  const years = new Map();
+  let undated = 0;
+  for (const war of wars) {
+    if (war.firstDay == null) {
+      undated++;
+      continue;
+    }
+    const year = Math.floor(war.firstDay / 365);
+    if (!years.has(year)) years.set(year, { year, wars: 0, casualties: 0 });
+    const row = years.get(year);
+    row.wars++;
+    row.casualties += war.lossTotal;
+  }
+  if (!years.size) return h('p', { class: 'muted', text: 'No war start dates recorded.' });
+  const ordered = Array.from(years.values()).sort((a, b) => a.year - b.year);
+  const timeline = (title, field) => timelineChart(
+    ordered.map(row => ({ label: row.year, value: row[field] })),
+    { title, label: title, format: fmtNumber }
+  );
+  return h('section', { class: 'dossier-section' },
+    h('h3', { class: 'eyebrow', text: 'War starts' }),
+    timeline('Land casualties by war start year', 'casualties'),
+    timeline('Wars by start year', 'wars'),
+    h('p', { class: 'muted' },
+      'Each war’s losses are grouped by its first participant date, not the dates of individual battles.',
+      undated ? ` Wars without a start date: ${fmtNumber(undated)}.` : ''
+    )
+  );
+}
+
 function overview(model) {
   const wars = model.wars;
   const totals = model.totals;
@@ -91,6 +144,10 @@ function overview(model) {
   wrap.append(h('p', { class: 'overview-summary muted' },
     `${fmtNumber(totals.wars)} wars · ${fmtNumber(totals.battles)} battles · ${fmtNumber(totals.land)} land casualties`
   ));
+  wrap.append(warTimelines(wars));
+  if (totals.battles) {
+    wrap.append(domainCharts(totals.battles, totals.battles - allBattles.length, totals.land, totals.naval));
+  }
   wrap.append(rankSection('Top wars by casualties', topWars.map(w => ({
     href: `#/war/${w.i}`,
     name: w.name,
@@ -131,7 +188,7 @@ function briefChips(attackers, defenders) {
   const wrap = h('div', { class: 'chips' },
     shown.map(x => h('span', { class: 'chip ' + x.side },
       h('span', { class: 'sr-only', text: x.side === 'att' ? 'Attacker ' : 'Defender ' }),
-      x.t
+      flaggedTag(x.t)
     ))
   );
   if (extra.length) {
@@ -148,7 +205,7 @@ function belligerentColumns(attackers, defenders) {
   const col = (cls, title, tags) => h('div', { class: 'side-col ' + cls },
     h('h4', { class: 'eyebrow', text: title }),
     tags.length
-      ? h('div', { class: 'chips' }, tags.map(t => h('span', { class: 'chip ' + cls, text: t })))
+      ? h('div', { class: 'chips' }, tags.map(t => h('span', { class: 'chip ' + cls }, flaggedTag(t))))
       : h('p', { class: 'muted', text: '—' })
   );
   return h('div', { class: 'belligerents-cols' },
@@ -172,6 +229,13 @@ function lossLegend(land) {
   );
 }
 
+function durationFact(war) {
+  if (war.duration == null) return fact('Duration', 'Unknown');
+  const through = war.war.kind === 'active' ? 'save date'
+    : war.war.endDate ? dateLabel(war.war.endDate) : 'last recorded action only';
+  return fact('Duration', `${fmtNumber(war.duration)} ${war.duration === 1 ? 'day' : 'days'} · through ${through}`);
+}
+
 function warBrief(war) {
   const raw = war.war;
   const land = war.landLoss;
@@ -186,6 +250,7 @@ function warBrief(war) {
       fact('War goal', prettyGoal(raw.wargoal), raw.wargoal || null),
       fact('First date', dateLabel(raw.firstDate)),
       fact('Last action', dateLabel(raw.start)),
+      durationFact(war),
       fact('Battles', fmtNumber(war.battles.length))
     ),
     h('section', { class: 'dossier-section' },
@@ -222,7 +287,7 @@ function previewCard(war, vm) {
       prov ? prov + ' · ' : '',
       vm.naval ? 'naval' : 'land',
       ' · ',
-      `${att} vs ${def}`
+      flaggedTag(att), ' vs ', flaggedTag(def)
     ),
     h('p', { class: 'preview-stats' },
       h('span', { class: 'win-mark', text: `${win} won` }),
@@ -230,6 +295,21 @@ function previewCard(war, vm) {
     ),
     openLink(href, 'Open engagement')
   );
+}
+
+function participantChart(battles) {
+  const counts = new Map();
+  function count(tag) {
+    if (tag && tag !== '---') counts.set(tag, (counts.get(tag) || 0) + 1);
+  }
+  for (const { battle } of battles) {
+    const attacker = battle.attacker.country.trim(), defender = battle.defender.country.trim();
+    count(attacker);
+    if (defender !== attacker) count(defender);
+  }
+  const items = Array.from(counts, ([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value);
+  const title = 'Battles per belligerent';
+  return barChart(items, { title, label: title, format: fmtNumber });
 }
 
 function warCampaign(store, war, api) {
@@ -255,11 +335,13 @@ function warCampaign(store, war, api) {
       fact('War goal', prettyGoal(raw.wargoal), raw.wargoal || null),
       fact('First date', dateLabel(raw.firstDate)),
       fact('Last action', dateLabel(raw.start)),
+      durationFact(war),
       fact('Battles', fmtNumber(battles.length))
     ),
     h('section', { class: 'dossier-section' },
       h('h3', { class: 'eyebrow', text: 'Belligerents' }),
-      belligerentColumns(raw.attackers, raw.defenders)
+      belligerentColumns(raw.attackers, raw.defenders),
+      participantChart(battles)
     ),
     h('section', { class: 'dossier-section' },
       h('h3', { class: 'eyebrow', text: 'Balance of losses (land)' }),
@@ -270,8 +352,10 @@ function warCampaign(store, war, api) {
       lossLegend(land),
       h('p', { class: 'total-line muted', text: `Total ${fmtNumber(war.lossTotal)} land casualties` })
     ),
+    domainCharts(battles.length, navalCount, war.lossTotal, navalLoss[0] + navalLoss[1]),
     h('section', { class: 'dossier-section' },
       h('h3', { class: 'eyebrow', text: 'Battles won' }),
+      sideShares('Battle wins by side', wins),
       h('div', { class: 'wins-row' },
         h('div', { class: 'win-box att' },
           h('span', { class: 'eyebrow', text: 'Attackers' }),
@@ -318,7 +402,7 @@ function sideCard(title, sideClass, side, size, loss, frac, naval, won) {
   return h('section', { class: 'side-card side-' + sideClass + (won ? ' is-winner' : ''), 'aria-label': label },
     h('div', { class: 'side-card-head' },
       h('span', { class: 'eyebrow', text: title }),
-      h('span', { class: 'side-country', text: country })
+      h('span', { class: 'side-country' }, flaggedTag(country))
     ),
     h('div', { class: 'side-leader' },
       h('span', { class: 'eyebrow', text: 'Leader' }),
@@ -384,6 +468,18 @@ function unitTable(units, size, attSide, defSide) {
   );
 }
 
+function unitFamilyChart(units) {
+  const totals = new Map();
+  for (const { family, a = 0, d = 0 } of units) {
+    totals.set(family, (totals.get(family) || 0) + a + d);
+  }
+  const items = Array.from(totals, ([family, value]) => ({
+    label: family[0].toUpperCase() + family.slice(1), value
+  })).sort((a, b) => b.value - a.value);
+  const title = 'Unit families · both sides';
+  return barChart(items, { title, label: title, format: fmtNumber });
+}
+
 function battleDetail(store, war, vm, api) {
   const b = vm.battle;
   const attSide = b.attacker;
@@ -405,7 +501,7 @@ function battleDetail(store, war, vm, api) {
     ),
     h('div', { class: 'battle-result' },
       h('span', { class: 'side-tag att' + (attWon ? ' is-winner' : ' is-loser') },
-        attTag,
+        flaggedTag(attTag),
         h('span', { class: 'sr-only', text: attWon ? ' winner' : ' defeated' })
       ),
       h('span', { class: 'verdict-wrap' },
@@ -413,7 +509,7 @@ function battleDetail(store, war, vm, api) {
         h('span', { class: 'verdict-sub', text: `${win} won` })
       ),
       h('span', { class: 'side-tag def' + (!attWon ? ' is-winner' : ' is-loser') },
-        defTag,
+        flaggedTag(defTag),
         h('span', { class: 'sr-only', text: !attWon ? ' winner' : ' defeated' })
       )
     ),
@@ -422,7 +518,13 @@ function battleDetail(store, war, vm, api) {
       sideCard('Defender', 'def', defSide, vm.size[1], vm.loss[1], vm.lossFrac[1], vm.naval, !attWon)
     ),
     h('section', { class: 'dossier-section' },
+      h('h3', { class: 'eyebrow', text: 'Participation' }),
+      sideShares('Recorded strength by side', vm.size) || h('p', { class: 'muted', text: 'No strength recorded.' }),
+      sideShares(vm.naval ? 'Naval loss share' : 'Casualty share', vm.loss) || h('p', { class: 'muted', text: 'No losses recorded.' })
+    ),
+    h('section', { class: 'dossier-section' },
       h('h3', { class: 'eyebrow', text: 'Units' }),
+      unitFamilyChart(vm.units),
       vm.units.length ? unitTable(vm.units, vm.size, attSide, defSide) : h('p', { class: 'muted', text: 'No unit data' })
     )
   );

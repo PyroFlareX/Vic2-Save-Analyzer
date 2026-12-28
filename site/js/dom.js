@@ -2,6 +2,73 @@
 // Everything is built with textContent/createElement; save strings are never
 // parsed as HTML.
 
+import { FLAG_INDEX, GOOD_ICON_INDEX, POP_ICON_INDEX, ASSET } from './assets.js';
+
+export function flagBadge(tag, opts = {}) {
+  const t = String(tag || '').trim();
+  const index = FLAG_INDEX[t];
+  const cls = 'flag-badge' + (opts.class ? ' ' + opts.class : '');
+  if (index == null) {
+    return h('span', { class: cls + ' is-fallback', title: `Flag ${t || '—'}`, text: t || '—' });
+  }
+  return h('span', {
+    class: cls,
+    role: 'img',
+    'aria-label': `Flag of ${t}`,
+    title: `Flag of ${t}`,
+    style: {
+      backgroundImage: `url(${ASSET.flags})`,
+      backgroundPosition: `-${index * 24}px 0`
+    }
+  });
+}
+
+export function flaggedTag(tag, opts = {}) {
+  const t = String(tag || '').trim();
+  if (!t || t === '—') return h('span', { class: 'flagged-tag is-empty', text: '—' });
+  const badge = flagBadge(t, opts);
+  return h('span', { class: 'flagged-tag', title: t },
+    badge,
+    FLAG_INDEX[t] != null ? h('span', { class: 'tag-text', text: t }) : null
+  );
+}
+
+export function goodIcon(good, cls = '') {
+  const g = String(good || '').trim();
+  const index = GOOD_ICON_INDEX[g];
+  if (index == null) {
+    return h('span', { class: 'good-icon is-fallback' + (cls ? ' ' + cls : ''), title: `Good ${g || '—'}`, text: '◇' });
+  }
+  return h('span', {
+    class: 'good-icon' + (cls ? ' ' + cls : ''),
+    role: 'img',
+    'aria-label': `${g}`,
+    title: g,
+    style: {
+      backgroundImage: `url(${ASSET.goods})`,
+      backgroundPosition: `-${index * 20}px 0`
+    }
+  });
+}
+
+export function popIcon(type, cls = '') {
+  const t = String(type || '').trim();
+  const sprite = POP_ICON_INDEX[t];
+  if (sprite == null) {
+    return h('span', { class: 'pop-icon is-fallback' + (cls ? ' ' + cls : ''), title: `Pop ${t || '—'}`, text: '●' });
+  }
+  return h('span', {
+    class: 'pop-icon' + (cls ? ' ' + cls : ''),
+    role: 'img',
+    'aria-label': `${t}`,
+    title: t,
+    style: {
+      backgroundImage: `url(${ASSET.pops})`,
+      backgroundPosition: `-${(sprite - 1) * 24}px 0`
+    }
+  });
+}
+
 export function append(el, child) {
   if (child == null || child === false || child === true) return;
   if (Array.isArray(child)) {

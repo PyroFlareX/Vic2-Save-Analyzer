@@ -9,6 +9,8 @@
 //! No external crates; no wasm-bindgen. Decodes strict UTF-8, else windows-1252.
 
 use std::alloc::{alloc as raw_alloc, dealloc as raw_dealloc, Layout};
+use std::collections::BTreeMap;
+use std::fmt::Write;
 use std::ptr;
 
 static mut RESULT: Vec<u8> = Vec::new();
@@ -474,42 +476,6 @@ fn date_key_parts(s: &str) -> Option<(u64, u64, u64)> {
     Some((y.parse().ok()?, m.parse().ok()?, d.parse().ok()?))
 }
 
-fn obj_has_add_participant(obj: &[Entry]) -> bool {
-    obj.iter().any(|e| {
-        matches!(e.key.as_deref(), Some("add_attacker") | Some("add_defender"))
-            && matches!(e.val, Value::Str(_))
-    })
-}
-
-fn find_first_date(history: Option<&Value>) -> String {
-    let mut best: Option<(u64, u64, u64, String)> = None;
-    if let Some(Value::Obj(entries)) = history {
-        for e in entries {
-            let key = match &e.key {
-                Some(k) => k.as_str(),
-                None => continue,
-            };
-            let parts = match date_key_parts(key) {
-                Some(p) => p,
-                None => continue,
-            };
-            let obj = match &e.val {
-                Value::Obj(o) if obj_has_add_participant(o) => o,
-                _ => continue,
-            };
-            let _ = obj;
-            let better = match &best {
-                None => true,
-                Some((y, m, d, _)) => parts < (*y, *m, *d),
-            };
-            if better {
-                best = Some((parts.0, parts.1, parts.2, key.to_string()));
-            }
-        }
-    }
-    best.map(|(_, _, _, s)| s).unwrap_or_default()
-}
-
 fn add_unique(arr: &mut Vec<String>, v: &str) {
     if v.is_empty() || v == "---" {
         return;
@@ -555,24 +521,33 @@ fn parse_war(kind: &str, content: &str) -> String {
         }
     }
 
+    let mut first_add = None;
+    let mut last_removal = None;
+    let mut last_event = None;
     let history = first(&root, "history");
     if let Some(Value::Obj(entries)) = history {
         for e in entries {
-            if e.key.is_none() {
-                continue;
+            let Some(key) = e.key.as_deref() else { continue };
+            let dated = date_key_parts(key).map(|date| (date, key));
+            if kind == "previous" {
+                last_event = last_event.max(dated);
             }
             if let Value::Obj(ev) = &e.val {
                 for ev_e in ev {
+                    let Value::Str(tag) = &ev_e.val else { continue };
                     match ev_e.key.as_deref() {
-                        Some("add_attacker") => {
-                            if let Value::Str(s) = &ev_e.val {
-                                add_unique(&mut attackers, s);
+                        Some(side @ ("add_attacker" | "add_defender")) => {
+                            if dated.is_some() && (first_add.is_none() || dated < first_add) {
+                                first_add = dated;
+                            }
+                            if side == "add_attacker" {
+                                add_unique(&mut attackers, tag);
+                            } else {
+                                add_unique(&mut defenders, tag);
                             }
                         }
-                        Some("add_defender") => {
-                            if let Value::Str(s) = &ev_e.val {
-                                add_unique(&mut defenders, s);
-                            }
+                        Some("rem_attacker" | "rem_defender" | "remove_attacker" | "remove_defender") => {
+                            last_removal = last_removal.max(dated);
                         }
                         _ => {}
                     }
@@ -584,7 +559,12 @@ fn parse_war(kind: &str, content: &str) -> String {
     let mut battles: Vec<String> = Vec::new();
     collect_battles(&root, &mut battles);
 
-    let first_date = find_first_date(history);
+    let first_date = first_add.map_or("", |(_, key)| key);
+    let end_date = if kind == "previous" {
+        last_removal.or(last_event).map_or(start, |(_, key)| key)
+    } else {
+        ""
+    };
 
     let mut out = String::new();
     out.push_str("{\"kind\":");
@@ -594,7 +574,9 @@ fn parse_war(kind: &str, content: &str) -> String {
     out.push_str(",\"start\":");
     json_str(&mut out, start);
     out.push_str(",\"firstDate\":");
-    json_str(&mut out, &first_date);
+    json_str(&mut out, first_date);
+    out.push_str(",\"endDate\":");
+    json_str(&mut out, end_date);
     out.push_str(",\"wargoal\":");
     json_str(&mut out, &wargoal);
     out.push_str(",\"attackers\":");
@@ -1939,6 +1921,35 @@ fn eco_parse_country_fast(content: &str, tag: &str, budget_history: Vec<f64>) ->
     }
 }
 
+#[derive(Default)]
+struct EcoPolitics {
+    ideology: BTreeMap<u32, f64>,
+    issues: BTreeMap<u32, f64>,
+    militancy: f64,
+    consciousness: f64,
+}
+
+// Shares are already in percentage points. Missing IDs contribute zero to the
+// population-weighted mean, so keep sparse sums rather than per-ID divisors.
+fn eco_add_shares(
+    content: &str,
+    size: f64,
+    by_type: &mut BTreeMap<u32, f64>,
+    total: &mut BTreeMap<u32, f64>,
+) {
+    let mut it = EcoFieldIter::new(content);
+    while let Some(f) = it.next() {
+        let (Some(key), EcoVal::Str { raw, .. }) = (f.key, f.val) else { continue };
+        let Ok(id) = key.parse::<u32>() else { continue };
+        if let Some(share) = parse_num(raw) {
+            let weighted = share * size;
+            *by_type.entry(id).or_default() += weighted;
+            *total.entry(id).or_default() += weighted;
+        }
+    }
+}
+
+#[derive(Default)]
 struct EcoPopType {
     ty: String,
     population: f64,
@@ -1947,6 +1958,7 @@ struct EcoPopType {
     money: f64,
     everyday_weighted: f64,
     luxury_weighted: f64,
+    politics: EcoPolitics,
 }
 
 struct EcoProvince {
@@ -1966,6 +1978,7 @@ struct EcoPops {
     money: f64,
     everyday: f64,
     luxury: f64,
+    politics: EcoPolitics,
     types: Vec<EcoPopType>,
     provinces: Vec<EcoProvince>,
     artisans_pops: f64,
@@ -1974,22 +1987,30 @@ struct EcoPops {
     artisans_needs_cost: f64,
 }
 
-struct EcoPopBlockStats {
+struct EcoPopBlockStats<'a> {
     size: f64,
     money: f64,
     literacy: f64,
     everyday: f64,
     luxury: f64,
+    ideology: &'a str,
+    issues: &'a str,
+    militancy: f64,
+    consciousness: f64,
     production_income: f64,
     needs_cost: f64,
 }
 
-fn eco_parse_pop_block_fast(content: &str, need_artisan: bool) -> Option<EcoPopBlockStats> {
+fn eco_parse_pop_block_fast(content: &str, need_artisan: bool) -> Option<EcoPopBlockStats<'_>> {
     let mut size: Option<f64> = None;
     let mut money: Option<f64> = None;
     let mut literacy: Option<f64> = None;
     let mut everyday: Option<f64> = None;
     let mut luxury: Option<f64> = None;
+    let mut ideology = "";
+    let mut issues = "";
+    let mut militancy = None;
+    let mut consciousness = None;
     let mut production_income: Option<f64> = None;
     let mut needs_cost: Option<f64> = None;
     let mut it = EcoFieldIter::new(content);
@@ -2044,6 +2065,26 @@ fn eco_parse_pop_block_fast(content: &str, need_artisan: bool) -> Option<EcoPopB
                     }
                 }
             }
+            "ideology" => {
+                if let EcoVal::Block(block) = f.val {
+                    ideology = block;
+                }
+            }
+            "issues" => {
+                if let EcoVal::Block(block) = f.val {
+                    issues = block;
+                }
+            }
+            "mil" if militancy.is_none() => {
+                if let EcoVal::Str { raw, .. } = f.val {
+                    militancy = parse_num(raw);
+                }
+            }
+            "con" if consciousness.is_none() => {
+                if let EcoVal::Str { raw, .. } = f.val {
+                    consciousness = parse_num(raw);
+                }
+            }
             "production_income" => {
                 if need_artisan && production_income.is_none() {
                     if let EcoVal::Str { raw, .. } = f.val {
@@ -2072,6 +2113,10 @@ fn eco_parse_pop_block_fast(content: &str, need_artisan: bool) -> Option<EcoPopB
         literacy: literacy.unwrap_or(0.0),
         everyday: everyday.unwrap_or(0.0),
         luxury: luxury.unwrap_or(0.0),
+        ideology,
+        issues,
+        militancy: militancy.unwrap_or(0.0),
+        consciousness: consciousness.unwrap_or(0.0),
         production_income: production_income.unwrap_or(0.0),
         needs_cost: needs_cost.unwrap_or(0.0),
     })
@@ -2083,6 +2128,7 @@ fn eco_parse_pops_fast(provinces: &[(&str, &str, &str)]) -> EcoPops {
     let mut total_money = 0.0;
     let mut total_everyday_w = 0.0;
     let mut total_luxury_w = 0.0;
+    let mut politics = EcoPolitics::default();
     let mut types: Vec<EcoPopType> = Vec::new();
     let mut prov_out: Vec<EcoProvince> = Vec::new();
     let mut artisans_pops = 0.0;
@@ -2148,23 +2194,27 @@ fn eco_parse_pops_fast(provinces: &[(&str, &str, &str)]) -> EcoPops {
                         total_everyday_w += everyday_w;
                         total_luxury_w += luxury_w;
 
-                        if let Some(t) = types.iter_mut().find(|t| t.ty == key) {
-                            t.population += size;
-                            t.pops += 1.0;
-                            t.literacy_weighted += lit_w;
-                            t.money += money;
-                            t.everyday_weighted += everyday_w;
-                            t.luxury_weighted += luxury_w;
+                        let t = if let Some(t) = types.iter_mut().find(|t| t.ty == key) {
+                            t
                         } else {
-                            types.push(EcoPopType {
-                                ty: key.to_string(),
-                                population: size,
-                                pops: 1.0,
-                                literacy_weighted: lit_w,
-                                money,
-                                everyday_weighted: everyday_w,
-                                luxury_weighted: luxury_w,
-                            });
+                            types.push(EcoPopType { ty: key.to_string(), ..Default::default() });
+                            types.last_mut().unwrap()
+                        };
+                        t.population += size;
+                        t.pops += 1.0;
+                        t.literacy_weighted += lit_w;
+                        t.money += money;
+                        t.everyday_weighted += everyday_w;
+                        t.luxury_weighted += luxury_w;
+                        if size != 0.0 {
+                            let mil = st.militancy * size;
+                            let con = st.consciousness * size;
+                            t.politics.militancy += mil;
+                            t.politics.consciousness += con;
+                            politics.militancy += mil;
+                            politics.consciousness += con;
+                            eco_add_shares(st.ideology, size, &mut t.politics.ideology, &mut politics.ideology);
+                            eco_add_shares(st.issues, size, &mut t.politics.issues, &mut politics.issues);
                         }
 
                         if key == "artisans" {
@@ -2230,6 +2280,7 @@ fn eco_parse_pops_fast(provinces: &[(&str, &str, &str)]) -> EcoPops {
         money: total_money,
         everyday,
         luxury,
+        politics,
         types,
         provinces: prov_out,
         artisans_pops,
@@ -2503,6 +2554,25 @@ fn write_production(
     out.push_str("}}");
 }
 
+fn write_politics(out: &mut String, politics: &EcoPolitics, population: f64) {
+    let div = if population != 0.0 { population } else { 1.0 };
+    for (name, shares) in [("ideology", &politics.ideology), ("issues", &politics.issues)] {
+        write!(out, ",\"{name}\":{{").unwrap();
+        for (i, (id, weighted)) in shares.iter().enumerate() {
+            if i != 0 {
+                out.push(',');
+            }
+            write!(out, "\"{id}\":").unwrap();
+            write_num(out, weighted / div);
+        }
+        out.push('}');
+    }
+    out.push_str(",\"militancy\":");
+    write_num(out, politics.militancy / div);
+    out.push_str(",\"consciousness\":");
+    write_num(out, politics.consciousness / div);
+}
+
 fn write_pops(out: &mut String, p: &EcoPops) {
     out.push_str("{\"total\":");
     write_num(out, p.total);
@@ -2514,6 +2584,7 @@ fn write_pops(out: &mut String, p: &EcoPops) {
     write_num(out, p.everyday);
     out.push_str(",\"luxuryNeeds\":");
     write_num(out, p.luxury);
+    write_politics(out, &p.politics, p.total);
     out.push_str(",\"types\":[");
     for (i, t) in p.types.iter().enumerate() {
         if i > 0 {
@@ -2534,6 +2605,7 @@ fn write_pops(out: &mut String, p: &EcoPops) {
         write_num(out, t.everyday_weighted / div);
         out.push_str(",\"luxuryNeeds\":");
         write_num(out, t.luxury_weighted / div);
+        write_politics(out, &t.politics, t.population);
         out.push('}');
     }
     out.push_str("],\"provinces\":[");

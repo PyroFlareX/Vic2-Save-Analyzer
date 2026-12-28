@@ -1,172 +1,101 @@
 // Economy dashboard (ledger side) and dossier for the #/economy route.
 // Every element is built with the DOM helpers; no HTML strings.
 
-import { h } from '../dom.js';
+import { h, flagBadge, flaggedTag, goodIcon, popIcon } from '../dom.js';
+import { lineChart, pieChart, barChart, sparkline } from '../charts.js';
+import { IDEOLOGY_COLORS, IDEOLOGY_NAMES, ISSUE_NAMES } from '../assets.js';
+import { drawWorldMap, loadWorldMapImage, tagColor } from '../worldMap.js';
 import {
   ECONOMY_SECTIONS, economySection, economySortOptions, defaultEconomySort,
-  economyForStore, economyTags,
+  economyForStore, economyTags, tagActive, popLabel,
   RANKING_CATEGORIES, formatRankingValue, rankingCategory, rankingEntries, rankingSummary, resolveRankingMetric,
   puirAnalysis, PUIR_COUNTRY_FLAG_NOTES,
   focusLabel,
   fmtMoney, fmtPrice, fmtQty, fmtPct, fmtSignedPrice, fmtSignedPct
 } from '../economyModel.js';
 
-const SVG_NS = 'http://www.w3.org/2000/svg';
-
-function svgEl(tag, attrs, children = []) {
-  const el = document.createElementNS(SVG_NS, tag);
-  if (attrs) {
-    for (const [key, value] of Object.entries(attrs)) {
-      if (value == null || value === false) continue;
-      el.setAttribute(key, String(value));
-    }
-  }
-  for (const child of children) {
-    if (child == null) continue;
-    el.append(typeof child === 'object' ? child : document.createTextNode(String(child)));
-  }
-  return el;
-}
-
-function numberLine(history) {
-  if (!Array.isArray(history)) return [];
-  return history.filter(value => typeof value === 'number' && Number.isFinite(value));
-}
-
-let chartUid = 0;
-function nextChartId(prefix) {
-  chartUid += 1;
-  return `${prefix}-${chartUid}`;
-}
-
-function sparkline(history, label) {
-  const values = numberLine(history);
-  if (values.length < 2) return null;
-  const width = 80, height = 24, pad = 2;
-  const min = Math.min(...values), max = Math.max(...values);
-  const flat = max === min;
-  const span = flat ? 1 : max - min;
-  const yFor = value => flat ? height / 2 : height - pad - ((value - min) / span) * (height - pad * 2);
-  const coords = values.map((value, index) => ({
-    x: pad + (index / (values.length - 1)) * (width - pad * 2),
-    y: yFor(value)
+function populationChart(pops) {
+  if (!pops) return null;
+  const classes = pops.types.map(type => ({
+    label: type.label, value: type.population, icon: popIcon(type.type)
   }));
-  const points = coords.map(({ x, y }) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
-  const area = `M${coords[0].x.toFixed(1)},${(height - pad).toFixed(1)} ` +
-    coords.map(({ x, y }) => `L${x.toFixed(1)},${y.toFixed(1)}`).join(' ') +
-    ` L${coords[coords.length - 1].x.toFixed(1)},${(height - pad).toFixed(1)} Z`;
-  const last = coords[coords.length - 1];
-  const gradientId = nextChartId('spark-fill');
-  const desc = `${label}: ${values.map(value => fmtPrice(value)).join(', ')}`;
-  return svgEl('svg', {
-    class: 'sparkline',
-    viewBox: `0 0 ${width} ${height}`,
-    width,
-    height,
-    role: 'img',
-    'aria-label': desc,
-    focusable: 'false'
-  }, [
-    svgEl('defs', null, [
-      svgEl('linearGradient', { id: gradientId, x1: '0', y1: '0', x2: '0', y2: '1' }, [
-        svgEl('stop', { offset: '0', 'stop-color': 'currentColor', 'stop-opacity': '.42' }),
-        svgEl('stop', { offset: '1', 'stop-color': 'currentColor', 'stop-opacity': '0' })
-      ])
-    ]),
-    svgEl('path', { class: 'sparkline-area', d: area, fill: `url(#${gradientId})`, stroke: 'none' }),
-    svgEl('polyline', {
-      class: 'sparkline-line',
-      points,
-      fill: 'none',
-      stroke: 'currentColor',
-      'stroke-width': '1.5',
-      'stroke-linejoin': 'round',
-      'stroke-linecap': 'round'
-    }),
-    svgEl('circle', { class: 'sparkline-dot', cx: last.x.toFixed(1), cy: last.y.toFixed(1), r: '1.7', fill: 'currentColor' })
-  ]);
+  return pieChart(classes, {
+    title: 'Population classes', label: 'Population classes', donut: true, format: fmtQty
+  });
 }
 
-function historyChart(history, label) {
-  const values = numberLine(history);
-  if (values.length < 1) return null;
-  const width = 320, height = 150, padX = 14, padTop = 16, padBottom = 22;
-  const min = Math.min(...values), max = Math.max(...values);
-  const flat = max === min;
-  const span = flat ? 1 : max - min;
-  const xFor = index => values.length === 1
-    ? width / 2
-    : padX + (index / (values.length - 1)) * (width - padX * 2);
-  const yFor = value => flat
-    ? padTop + (height - padTop - padBottom) / 2
-    : padTop + (1 - (value - min) / span) * (height - padTop - padBottom);
-  const coords = values.map((value, index) => ({ x: xFor(index), y: yFor(value) }));
-  const points = coords.map(({ x, y }) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
-  const baseY = height - padBottom;
-  const area = `M${coords[0].x.toFixed(1)},${baseY.toFixed(1)} ` +
-    coords.map(({ x, y }) => `L${x.toFixed(1)},${y.toFixed(1)}`).join(' ') +
-    ` L${coords[coords.length - 1].x.toFixed(1)},${baseY.toFixed(1)} Z`;
-  const gradientId = nextChartId('econ-area');
-  const desc = `${label}: ${values.map(value => fmtPrice(value)).join(' → ')}`;
-  const children = [
-    svgEl('defs', null, [
-      svgEl('linearGradient', { id: gradientId, x1: '0', y1: '0', x2: '0', y2: '1' }, [
-        svgEl('stop', { offset: '0', 'stop-color': 'currentColor', 'stop-opacity': '.46' }),
-        svgEl('stop', { offset: '1', 'stop-color': 'currentColor', 'stop-opacity': '0' })
-      ])
-    ]),
-    ...['0.25', '0.5', '0.75'].map(frac => svgEl('line', {
-      class: 'econ-chart-grid',
-      x1: padX, x2: width - padX,
-      y1: (padTop + (height - padTop - padBottom) * Number(frac)).toFixed(1),
-      y2: (padTop + (height - padTop - padBottom) * Number(frac)).toFixed(1),
-      stroke: 'currentColor', 'stroke-opacity': '.12', 'stroke-dasharray': '3 4'
-    })),
-    svgEl('line', {
-      class: 'econ-chart-base',
-      x1: padX, x2: width - padX,
-      y1: baseY, y2: baseY,
-      stroke: 'currentColor', 'stroke-opacity': '.35'
+function productionChart(production) {
+  if (!production) return null;
+  return pieChart([
+    { label: 'RGO', value: production.rgo.totalIncome },
+    { label: 'Factories', value: production.factories.totalIncome },
+    { label: 'Artisans', value: production.artisans.productionIncome, icon: popIcon('artisans') }
+  ], { title: 'Production mix', label: 'Production income by sector', donut: true, format: fmtMoney });
+}
+
+function productionCharts(production) {
+  const producers = [
+    ...production.rgo.byGood.map(item => ({ label: `RGO · ${item.label}`, value: item.income })),
+    ...production.factories.byType.map(item => ({ label: item.label, value: item.income })),
+    { label: 'Artisans', value: production.artisans.productionIncome }
+  ].sort((a, b) => b.value - a.value).slice(0, 8);
+  return h('div', { class: 'econ-overview' }, productionChart(production),
+    barChart(producers, { title: 'Top producers', label: 'Top producers by income', format: fmtMoney }));
+}
+
+function marketCharts(economy) {
+  const movers = sortedPriceRows(economy);
+  // Keep a fixed basket of one unit per traded good over the common history.
+  const basket = movers.filter(price => price.history.length);
+  const periods = basket.length ? Math.min(...basket.map(price => price.history.length)) : 0;
+  const totals = Array.from({ length: periods }, (_, i) =>
+    basket.reduce((sum, price) => sum + price.history.at(i - periods), 0));
+  const base = totals[0];
+  const index = base > 0 ? totals.map(total => total / base * 100) : [];
+  return h('div', { class: 'econ-overview' },
+    lineChart(index, {
+      title: 'Market price index · first period = 100', label: 'Market price index, one unit per traded good',
+      format: value => value.toFixed(2)
     }),
-    svgEl('path', { class: 'econ-chart-area', d: area, fill: `url(#${gradientId})`, stroke: 'none' }),
-    svgEl('polyline', {
-      class: 'econ-chart-line',
-      points,
-      fill: 'none',
-      stroke: 'currentColor',
-      'stroke-width': '2.2',
-      'stroke-linejoin': 'round',
-      'stroke-linecap': 'round'
-    }),
-    ...coords.map(({ x, y }, index) => svgEl('circle', {
-      class: 'econ-chart-dot' + (index === coords.length - 1 ? ' is-latest' : ''),
-      cx: x.toFixed(1),
-      cy: y.toFixed(1),
-      r: index === coords.length - 1 ? '3.6' : '2.6',
-      fill: 'currentColor'
-    }))
-  ];
-  if (values.length > 1) {
-    children.push(
-      svgEl('text', { class: 'econ-chart-label', x: padX, y: 11 }, [fmtPrice(max)]),
-      svgEl('text', { class: 'econ-chart-label', x: width - padX, y: height - 5, 'text-anchor': 'end' }, [fmtPrice(min)])
-    );
-  }
-  const svg = svgEl('svg', {
-    class: 'econ-chart',
-    viewBox: `0 0 ${width} ${height}`,
-    role: 'img',
-    'aria-label': desc,
-    focusable: 'false'
-  }, children);
-  const range = h('p', { class: 'chart-range muted' },
-    `Low ${fmtPrice(min)} · High ${fmtPrice(max)} · Latest ${fmtPrice(values[values.length - 1])}`
-  );
-  return h('figure', { class: 'econ-figure' }, svg, range);
+    pieChart(movers.slice(0, 5).map(price => ({
+      label: price.label, value: price.price, icon: goodIcon(price.good)
+    })), { title: 'Top movers · share of combined prices', label: 'Top mover prices', format: fmtPrice }));
+}
+
+function rankingChart(economy) {
+  const metric = economy.rankingMetric;
+  const leaders = rankingEntries(economy).filter(entry => entry.metrics[metric] > 0)
+    .sort((a, b) => b.metrics[metric] - a.metrics[metric]).slice(0, 8);
+  const title = `${rankingCategory(metric).label} · top ${leaders.length} positive values`;
+  return pieChart(leaders.map(entry => ({
+    label: entry.tag, value: entry.metrics[metric], icon: flagBadge(entry.tag)
+  })), { title, label: title, donut: true, format: value => formatRankingValue(metric, value) });
+}
+
+function politicalAnalysis(pops, isClass = false) {
+  const ideology = Object.entries(pops.ideology).map(([id, value]) => {
+    const name = IDEOLOGY_NAMES[id];
+    const rgb = IDEOLOGY_COLORS[name];
+    return { label: name ? popLabel(name) : `Ideology ${id}`, value, color: rgb && `rgb(${rgb.join(',')})` };
+  });
+  const issues = Object.entries(pops.issues).map(([id, value]) => ({ label: ISSUE_NAMES[id] || `Issue ${id}`, value }))
+    .sort((a, b) => b.value - a.value).slice(0, 8);
+  const percent = value => `${value.toFixed(1)}%`;
+  const donut = pieChart(ideology, {
+    title: 'Ideology', label: 'Ideology', donut: true, display: percent
+  });
+  const bars = barChart(issues, { title: 'Top issues', label: 'Top issues', format: percent });
+  return h('section', { class: 'econ-section econ-politics', id: isClass ? 'econ-class-politics' : 'econ-politics' },
+    h('h3', { class: 'eyebrow', text: isClass ? `${pops.label} politics` : 'Political analysis' }),
+    h('div', { class: 'econ-cards', role: 'list', 'aria-label': 'Political indicators' },
+      kpiCard('Militancy', pops.militancy.toFixed(2)),
+      kpiCard('Consciousness', pops.consciousness.toFixed(2))),
+    donut, bars,
+    !donut && !bars ? h('p', { class: 'muted', text: 'No ideology or issue shares recorded.' }) : null);
 }
 
 function sortedPriceRows(economy) {
-  return (economy.market?.prices ?? []).filter(price => !price.moneyGood).slice().sort((a, b) =>
+  return (economy.market?.prices ?? []).filter(price => !price.moneyGood).sort((a, b) =>
     Math.abs(b.changePct) - Math.abs(a.changePct) || a.i - b.i);
 }
 
@@ -203,7 +132,8 @@ function attachRowEvents(container, api) {
   });
 }
 
-function sectionTotal(economy, section) {
+function sectionTotal(economy, section, rows) {
+  if (section === 'map') return rows.length;
   if (section === 'rankings') return rankingEntries(economy).length;
   if (section === 'prices') return economy.market?.prices?.length ?? 0;
   if (section === 'production') {
@@ -233,7 +163,7 @@ function econRowButton(row, section, stopId, selected, hovered, api, extras = {}
     top = h('span', { class: 'row-top' },
       h('span', { class: 'row-name-wrap' },
         h('span', { class: 'econ-rank-num', text: rankText }),
-        h('span', { class: 'row-name', text: row.name }),
+        h('span', { class: 'row-name' }, flaggedTag(row.tag)),
         row.isPlayer ? h('span', { class: 'econ-kind econ-kind-player', text: 'Player' }) : null
       ),
       h('span', { class: 'row-num', text: row.formatted || '—' })
@@ -250,7 +180,7 @@ function econRowButton(row, section, stopId, selected, hovered, api, extras = {}
   } else if (section === 'prices') {
     const trend = row.change > 0 ? 'is-up' : row.change < 0 ? 'is-down' : '';
     top = h('span', { class: 'row-top' },
-      h('span', { class: 'row-name-wrap' }, h('span', { class: 'row-name', text: row.label })),
+      h('span', { class: 'row-name-wrap' }, goodIcon(row.good), h('span', { class: 'row-name', text: row.label })),
       h('span', { class: 'row-num', text: fmtPrice(row.price) })
     );
     bottom = h('span', { class: 'row-bottom' },
@@ -259,7 +189,10 @@ function econRowButton(row, section, stopId, selected, hovered, api, extras = {}
       h('span', { text: `Supply ${fmtQty(row.supply)}` }),
       h('span', { class: 'sep', 'aria-hidden': 'true', text: '·' }),
       h('span', { text: `World pool ${fmtQty(row.worldPool)}` }),
-      sparkline(row.history, `${row.label} price history`)
+      extras.sort === 'demand' ? h('span', { text: `Demand ${fmtQty(row.demand)}` }) : null,
+      extras.sort === 'realDemand' ? h('span', { text: `Real demand ${fmtQty(row.realDemand)}` }) : null,
+      extras.sort === 'excessDemand' ? h('span', { text: `Excess demand ${fmtQty(row.excessDemand)}` }) : null,
+      sparkline(row.history, `${row.label} price history`, fmtPrice)
     );
   } else if (section === 'production') {
     const kind = row.kind === 'rgo' ? 'RGO' : 'Factory';
@@ -269,6 +202,7 @@ function econRowButton(row, section, stopId, selected, hovered, api, extras = {}
     top = h('span', { class: 'row-top' },
       h('span', { class: 'row-name-wrap' },
         h('span', { class: 'econ-kind econ-kind-' + row.kind, text: kind }),
+        row.kind === 'rgo' ? goodIcon(row.good) : null,
         h('span', { class: 'row-name', text: row.name })
       ),
       h('span', { class: 'row-num', text: fmtMoney(row.income) })
@@ -281,7 +215,7 @@ function econRowButton(row, section, stopId, selected, hovered, api, extras = {}
   } else {
     const share = Math.max(0, Math.min(1, row.share));
     top = h('span', { class: 'row-top' },
-      h('span', { class: 'row-name-wrap' }, h('span', { class: 'row-name', text: row.name })),
+      h('span', { class: 'row-name-wrap' }, popIcon(row.type), h('span', { class: 'row-name', text: row.name })),
       h('span', { class: 'row-num', text: fmtQty(row.population) })
     );
     bottom = h('span', { class: 'row-bottom' },
@@ -294,7 +228,10 @@ function econRowButton(row, section, stopId, selected, hovered, api, extras = {}
       h('span', { class: 'sep', 'aria-hidden': 'true', text: '·' }),
       h('span', { text: `Literacy ${fmtPct(row.literacy)}` }),
       h('span', { class: 'sep', 'aria-hidden': 'true', text: '·' }),
-      h('span', { text: `Money ${fmtMoney(row.money)}` })
+      h('span', { text: `Money ${fmtMoney(row.money)}` }),
+      extras.sort === 'militancy' ? h('span', { text: `Militancy ${row.militancy.toFixed(2)}` }) : null,
+      extras.sort === 'consciousness' ? h('span', { text: `Consciousness ${row.consciousness.toFixed(2)}` }) : null,
+      extras.sort === 'everydayNeeds' ? h('span', { text: `Everyday needs ${fmtPct(row.everydayNeeds)}` }) : null
     );
   }
   return h('button', {
@@ -352,7 +289,7 @@ function economyToolbar(store, api, section, economy) {
   const count = h('span', {
     id: 'econ-count',
     class: 'ledger-count muted',
-    text: `${fmtQty(store.rows.length)} of ${fmtQty(sectionTotal(economy, section))}`
+    text: `${fmtQty(store.rows.length)} of ${fmtQty(sectionTotal(economy, section, store.rows))}`
   });
   return h('div', { class: 'toolbar' },
     search,
@@ -364,10 +301,24 @@ function economyToolbar(store, api, section, economy) {
   );
 }
 
+function tagFilterControl(economy, api) {
+  return h('label', { class: 'field econ-tag-field' },
+    h('span', { class: 'field-label', text: 'Tag filter' }),
+    h('select', {
+      id: 'econ-tag-filter', 'data-fk': 'econ-tag-filter', 'aria-label': 'Tag filter',
+      value: economy.tagFilter, onchange: event => api.change({ tagFilter: event.target.value })
+    },
+      h('option', { value: 'all', text: 'All tags' }),
+      h('option', { value: 'active', text: 'Active and alive' }),
+      h('option', { value: 'dead', text: 'Dead or inactive' })));
+}
+
 function rankingControls(store, api, economy, puir) {
   const metric = resolveRankingMetric(store.economySort);
   const category = rankingCategory(metric);
   const summary = rankingSummary(economy, metric);
+  const tags = economyTags(economy);
+  const active = tags.reduce((n, tag) => n + Number(tagActive(economy, tag, economy.player, puir.utilityTags)), 0);
   const excludedNote = store.puirMode && puir?.detected && puir.utilityTags.length
     ? h('span', {
         class: 'econ-rank-puir muted',
@@ -383,6 +334,7 @@ function rankingControls(store, api, economy, puir) {
       })
     : null;
   return h('div', { class: 'econ-rank-controls', id: 'econ-rank-controls' },
+    tagFilterControl(economy, api),
     h('label', { class: 'field econ-rank-field' },
       h('span', { class: 'field-label', text: 'Ranking category' }),
       h('select', {
@@ -395,7 +347,8 @@ function rankingControls(store, api, economy, puir) {
     ),
     h('span', {
       class: 'econ-rank-desc muted',
-      text: `${category.description} ${fmtQty(summary.rankedCount)} of ${fmtQty(summary.tagCount)} tags ranked.`
+      text: `${category.description} ${fmtQty(summary.rankedCount)} of ${fmtQty(summary.tagCount)} tags ranked. ` +
+        `Save: ${fmtQty(active)} active · ${fmtQty(tags.length - active)} inactive.`
     }),
     excludedNote,
     caveatNote
@@ -435,7 +388,7 @@ function rankingsPreview(economy) {
     h('div', { class: 'rank-preview-list', role: 'list', 'aria-label': 'Overall power leaders' },
       top.map(entry => h('div', { class: 'rank-preview-row', role: 'listitem' },
         h('span', { class: 'econ-rank-num', text: `#${fmtQty(entry.ranks.overall)}` }),
-        h('span', { class: 'rank-preview-tag', text: entry.tag }),
+        h('span', { class: 'rank-preview-tag' }, flaggedTag(entry.tag)),
         h('span', { class: 'econ-rank-bar', 'aria-hidden': 'true' },
           h('span', { class: 'econ-rank-fill', style: { width: (Math.max(0, entry.metrics.overall) / max * 100).toFixed(1) + '%' } })
         ),
@@ -474,7 +427,7 @@ function provincesTable(provinces) {
           h('td', { class: 'cell-name', text: province.name }),
           h('td', { class: 'num', text: fmtQty(province.population) }),
           h('td', { class: 'num', text: fmtPct(province.literacy) }),
-          h('td', { text: province.rgoLabel ? `${province.rgoLabel} · ${fmtMoney(province.rgoIncome)}` : '—' })
+          h('td', null, province.rgoLabel ? [goodIcon(province.rgoGood), ` ${province.rgoLabel} · ${fmtMoney(province.rgoIncome)}`] : '—')
         )))
       )
     )
@@ -512,10 +465,8 @@ function provincesList(provinces) {
               text: population
             })
           ),
-          h('div', {
-            class: 'econ-detail-line',
-            text: `${fmtPct(province.literacy)} literacy · ${rgo}`
-          })
+          h('div', { class: 'econ-detail-line' }, `${fmtPct(province.literacy)} literacy · `,
+            province.rgoGood ? goodIcon(province.rgoGood) : null, rgo)
         );
       })
     )
@@ -540,30 +491,11 @@ function budgetSection(country) {
   return h('section', { class: 'econ-section' },
     h('h3', { class: 'eyebrow', text: 'Budget' }),
     h('p', { class: 'total-line muted', text: `Income ${fmtMoney(country.incomeTotal)} · Expenses ${fmtMoney(country.expenseTotal)} · Balance ${fmtMoney(country.balance)}` }),
+    lineChart(country.budgetHistory, { title: 'Monthly budget history', label: 'Monthly budget history', format: fmtMoney }),
     h('h4', { class: 'econ-subhead', text: `Income ${fmtMoney(country.incomeTotal)}` }),
     bars(country.incomeBreakdown, 'income'),
     h('h4', { class: 'econ-subhead', text: `Expenses ${fmtMoney(country.expenseTotal)}` }),
     bars(country.expenseBreakdown, 'expenses')
-  );
-}
-
-function populationBars(pops) {
-  if (!pops || !pops.types.length) return null;
-  return h('section', { class: 'econ-section' },
-    h('h3', { class: 'eyebrow', text: 'Population classes' }),
-    h('div', { class: 'econ-bars', role: 'list', 'aria-label': 'Population classes' },
-      pops.types.map(type => h('div', {
-        class: 'econ-bar',
-        role: 'listitem',
-        'aria-label': `${type.label}: ${fmtQty(type.population)} (${fmtPct(type.share)})`
-      },
-        h('span', { class: 'econ-bar-label', title: type.label, text: type.label }),
-        h('span', { class: 'econ-bar-track', 'aria-hidden': 'true' },
-          h('span', { class: 'econ-bar-fill', style: { width: Math.max(0, Math.min(1, type.share)) * 100 + '%' } })
-        ),
-        h('span', { class: 'econ-bar-val', text: fmtQty(type.population) })
-      ))
-    )
   );
 }
 
@@ -576,10 +508,10 @@ function moversSection(economy) {
       prices.map(price => {
         const trend = price.change > 0 ? 'is-up' : price.change < 0 ? 'is-down' : '';
         return h('div', { class: 'econ-mover', role: 'listitem' },
-          h('span', { class: 'econ-mover-name', text: price.label }),
+          h('span', { class: 'econ-mover-name' }, goodIcon(price.good), ' ', price.label),
           h('span', { class: 'econ-mover-price', text: fmtPrice(price.price) }),
           h('span', { class: 'econ-change ' + trend, text: `${signedChange(price.change)} (${fmtSignedPct(price.changePct)})` }),
-          sparkline(price.history, `${price.label} price history`)
+          sparkline(price.history, `${price.label} price history`, fmtPrice)
         );
       })
     )
@@ -590,15 +522,15 @@ function productionMix(production) {
   if (!production) return null;
   const rows = [];
   for (const good of production.rgo?.byGood ?? []) {
-    rows.push({ label: `RGO · ${good.label}`, income: good.income });
+    rows.push({ label: `RGO · ${good.label}`, income: good.income, icon: goodIcon(good.good) });
   }
   for (const factory of production.factories?.byType ?? []) {
     rows.push({ label: `Factory · ${factory.label}`, income: factory.income });
   }
-  rows.push({ label: 'Artisans', income: production.artisans?.productionIncome ?? 0 });
+  rows.push({ label: 'Artisans', income: production.artisans?.productionIncome ?? 0, icon: popIcon('artisans') });
   const total = rows.reduce((sum, item) => sum + Math.max(0, item.income), 0);
   return h('section', { class: 'econ-section' },
-    h('h3', { class: 'eyebrow', text: 'Production mix' }),
+    productionChart(production) || h('h3', { class: 'eyebrow', text: 'Production mix' }),
     h('div', { class: 'econ-bars', role: 'list', 'aria-label': 'Production mix' },
       rows.map(item => {
         const share = total > 0 ? Math.max(0, item.income) / total : 0;
@@ -607,7 +539,7 @@ function productionMix(production) {
           role: 'listitem',
           'aria-label': `${item.label}: ${fmtMoney(item.income)} (${fmtPct(share)})`
         },
-          h('span', { class: 'econ-bar-label', title: item.label, text: item.label }),
+          h('span', { class: 'econ-bar-label', title: item.label }, item.icon, item.label),
           h('span', { class: 'econ-bar-track', 'aria-hidden': 'true' },
             h('span', { class: 'econ-bar-fill', style: { width: (share * 100).toFixed(1) + '%' } })
           ),
@@ -659,7 +591,7 @@ function treasuryDetails(country) {
 function kpiCard(label, value, sub) {
   return h('div', { class: 'econ-card', role: 'listitem' },
     h('span', { class: 'eyebrow', text: label }),
-    h('b', { class: 'econ-card-val', text: value }),
+    h('b', { class: 'econ-card-val' }, value),
     sub ? h('span', { class: 'econ-card-sub', text: sub }) : null
   );
 }
@@ -721,7 +653,7 @@ function puirToggleRow(store, api, puir) {
 
 function puirTagNote(store, economy, puir) {
   if (!store.puirMode || !puir.detected) return null;
-  const tag = economy.selectedTag || economy.tag || economy.player || '';
+  const tag = economy.selectedTag;
   const info = puirTagInfo(economy, tag, puir);
   const children = [];
   if (info.role) children.push(h('span', { class: 'econ-puir-role', text: `PUIR role: ${info.role}` }));
@@ -744,7 +676,7 @@ function puirContextNotes(store, economy, section) {
   if (!store?.puirMode) return [];
   const puir = puirAnalysis(economy);
   if (!puir.detected) return [];
-  const tag = economy.selectedTag || economy.tag || economy.player || '';
+  const tag = economy.selectedTag;
   const info = puirTagInfo(economy, tag, puir);
   const notes = [];
   if (section === 'prices') {
@@ -820,7 +752,7 @@ function puirCard(store, economy, puir) {
     if (tag === puir.worldBank?.tag) extras.push(`${fmtQty(puir.worldBank.factories)} world_bank_factory`);
     if (info.injectionCount > 0) extras.push(`${fmtQty(info.injectionCount)} injection${info.injectionCount === 1 ? '' : 's'}`);
     return h('div', { class: 'econ-puir-tag-row', role: 'listitem', 'data-puir-tag': tag },
-      h('span', { class: 'econ-puir-tag-name', text: tag }),
+      h('span', { class: 'econ-puir-tag-name' }, flaggedTag(tag)),
       h('span', { class: 'econ-puir-tag-role', text: info.role || '—' }),
       h('span', { class: 'econ-puir-tag-flags-text', text: info.flags.length ? info.flags.join(', ') : '—' }),
       extras.length ? h('span', { class: 'econ-puir-tag-extra', text: extras.join(' · ') }) : null
@@ -856,7 +788,7 @@ function puirCard(store, economy, puir) {
     class: 'econ-puir-inj-row',
     role: 'listitem'
   },
-    h('b', { text: item.tag }),
+    h('b', null, flaggedTag(item.tag)),
     h('span', { text: `${fmtQty(item.count)} active · ${fmtMoney(item.money)}` })
   ));
 
@@ -914,6 +846,7 @@ function observatorySlot(section) {
 function overviewDashboard(economy, store, puir) {
   const { country, pops, production, market } = economy;
   const cards = h('div', { class: 'econ-cards', id: 'econ-cards', role: 'list', 'aria-label': 'Economy summary' },
+    economy.selectedTag ? kpiCard('Country', flaggedTag(economy.selectedTag), economy.isPlayer ? 'Player' : null) : null,
     kpiCard('Treasury', country ? fmtMoney(country.money) : '—',
       country ? `Balance ${fmtMoney(country.balance)} · States ${fmtQty(country.stateCount)}` : 'No treasury data'),
     kpiCard('Monthly balance', country ? fmtMoney(country.balance) : '—',
@@ -935,7 +868,7 @@ function overviewDashboard(economy, store, puir) {
   if (rankings) wrap.append(rankings);
   const budget = budgetSection(country);
   if (budget) wrap.append(budget);
-  const classes = populationBars(pops);
+  const classes = populationChart(pops);
   if (classes) wrap.append(classes);
   const movers = moversSection(economy);
   if (movers) wrap.append(movers);
@@ -949,8 +882,46 @@ function overviewDashboard(economy, store, puir) {
   return wrap;
 }
 
+function ownershipDashboard(store, economy, api) {
+  const { rows } = store;
+  const selected = rows.find(row => row.i === store.selected) || rows.find(row => row.tag === economy.selectedTag);
+  const selectedTag = selected?.tag || economy.selectedTag;
+  const canvas = h('canvas', {
+    id: 'econ-map', class: 'econ-map-canvas', role: 'img',
+    'aria-label': `Province ownership map${selected ? ` · ${selectedTag} highlighted` : ''}`
+  });
+  loadWorldMapImage().then(() => {
+    if (canvas.isConnected) drawWorldMap(economy, canvas, { selectedTag, owners: economy.tagFilter === 'dead' ? new Map() : undefined });
+  }, error => canvas.replaceWith(sectionEmpty(error.message)));
+  const legend = h('div', { id: 'econ-rows', class: 'econ-rows econ-map-legend', role: 'list', 'aria-label': 'Province owners' });
+  const stopId = selected?.i ?? rows[0]?.i;
+  let provinces = 0;
+  for (const row of rows) {
+    provinces += row.provinces;
+    const current = row.i === store.selected;
+    legend.append(h('button', {
+      type: 'button', class: rowClass('row econ-row econ-row-map', null, current, row.i === store.hover),
+      'data-row-id': row.i, 'data-tag': row.tag, tabindex: row.i === stopId ? 0 : -1,
+      'aria-current': current ? 'true' : null,
+      onmouseenter: () => api.hover(row.i), onclick: () => api.select(row.i)
+    },
+      h('span', { class: 'row-top' },
+        h('span', { class: 'row-name-wrap' },
+          h('span', { class: 'chart-swatch', style: { background: tagColor(row.tag, selectedTag, economy.player) } }),
+          h('span', { class: 'row-name' }, flaggedTag(row.tag))),
+        h('span', { class: 'row-num', text: `${fmtQty(row.provinces)} ${row.provinces === 1 ? 'province' : 'provinces'}` })),
+      h('span', { class: 'row-bottom', text: `Population ${fmtQty(row.population)} · RGO ${fmtMoney(row.rgoIncome)}` })));
+  }
+  attachRowEvents(legend, api);
+  return h('section', { class: 'econ-section econ-map' },
+    h('h3', { class: 'eyebrow', text: 'Province ownership' }), canvas,
+    h('p', { id: 'econ-count', class: 'ledger-count muted',
+      text: `${fmtQty(provinces)} provinces · ${fmtQty(sectionTotal(economy, 'map', rows))} owners` }),
+    rows.length ? null : sectionEmpty('No province owners match this filter.'), legend);
+}
+
 function availableRows(economy, section) {
-  if (section === 'rankings') return rankingEntries(economy).length > 0;
+  if (section === 'map' || section === 'rankings') return true;
   if (section === 'prices') return !!economy.market;
   if (section === 'production') return !!economy.production;
   if (section === 'pops') return !!economy.pops;
@@ -992,12 +963,13 @@ export function renderEconomyDashboard(store, api) {
     return inner;
   }
 
-  const tags = economyTags(economy, store.model?.player);
-  const playerTag = economy.player || store.model?.player || '';
-  const selectedTag = tags.includes(economy.selectedTag) ? economy.selectedTag : (tags[0] || '');
+  const playerTag = economy.player;
+  const selectedTag = economy.selectedTag;
   const puir = puirAnalysis(economy);
   if (section !== 'rankings') {
+    const tags = economyTags(economy, playerTag, economy.tagFilter);
     inner.append(h('div', { class: 'econ-tag-row' },
+      tagFilterControl(economy, api),
       h('label', { class: 'field econ-tag-field' },
         h('span', { class: 'field-label', text: 'Country tag' }),
         h('select', {
@@ -1005,6 +977,7 @@ export function renderEconomyDashboard(store, api) {
           'data-fk': 'econ-tag',
           'aria-label': 'Country tag',
           value: selectedTag,
+          disabled: !tags.length,
           onchange: event => api.change({ economyTag: event.target.value })
         }, tags.map(tag => h('option', {
           value: tag,
@@ -1012,6 +985,7 @@ export function renderEconomyDashboard(store, api) {
         })))
       )
     ));
+    if (!tags.length) inner.append(sectionEmpty('No country tags match this filter.'));
   } else {
     inner.append(rankingControls(store, api, economy, puir));
   }
@@ -1026,8 +1000,13 @@ export function renderEconomyDashboard(store, api) {
     }
   }
 
-  if (store.mode !== '2d' && (section === 'overview' || section === 'rankings' || availableRows(economy, section))) {
+  if (store.mode !== '2d' && (section === 'overview' || availableRows(economy, section))) {
     inner.append(observatorySlot(section));
+  }
+
+  if (section === 'map') {
+    inner.append(ownershipDashboard(store, economy, api));
+    return inner;
   }
 
   if (section === 'overview') {
@@ -1054,9 +1033,18 @@ export function renderEconomyDashboard(store, api) {
       kpiCard('Everyday needs', fmtPct(pops.everydayNeeds)),
       kpiCard('Luxury needs', fmtPct(pops.luxuryNeeds))
     ));
+    const classes = populationChart(pops);
+    if (classes) inner.append(classes);
+    inner.append(politicalAnalysis(pops));
   }
 
-  if (section === 'rankings') inner.append(rankingsSummaryCards(economy, store));
+  if (section === 'prices') inner.append(marketCharts(economy));
+  if (section === 'production') inner.append(productionCharts(economy.production));
+  if (section === 'rankings') {
+    inner.append(rankingsSummaryCards(economy, store));
+    const chart = rankingChart(economy);
+    if (chart) inner.append(chart);
+  }
 
   inner.append(economyToolbar(store, api, section, economy));
 
@@ -1073,7 +1061,7 @@ export function renderEconomyDashboard(store, api) {
     ? Math.max(1, ...store.rows.map(row => Math.abs(Number(row.value) || 0)))
     : 1;
   for (const row of store.rows) {
-    rows.append(econRowButton(row, section, stopId, selected, hovered, api, { maxValue: maxRankingValue }));
+    rows.append(econRowButton(row, section, stopId, selected, hovered, api, { maxValue: maxRankingValue, sort: store.economySort }));
   }
   attachRowEvents(rows, api);
   inner.append(rows);
@@ -1108,9 +1096,9 @@ function fact(label, value, title) {
   );
 }
 
-function dossierHead(title, meta) {
+function dossierHead(title, meta, icon) {
   return h('header', { class: 'dossier-head' },
-    h('h2', { id: 'dossier-title', tabindex: '-1', class: 'dossier-title', text: title }),
+    h('h2', { id: 'dossier-title', tabindex: '-1', class: 'dossier-title' }, icon, title),
     meta ? h('p', { class: 'dossier-meta muted', text: meta }) : null
   );
 }
@@ -1147,7 +1135,7 @@ function priceDossier(store, economy) {
           movers.map(price => {
             const trend = price.change > 0 ? 'is-up' : price.change < 0 ? 'is-down' : '';
             return h('div', { class: 'econ-mover', role: 'listitem' },
-              h('span', { class: 'econ-mover-name', text: price.label }),
+              h('span', { class: 'econ-mover-name' }, goodIcon(price.good), ' ', price.label),
               h('span', { class: 'econ-mover-price', text: fmtPrice(price.price) }),
               h('span', { class: 'econ-change ' + trend, text: `${signedChange(price.change)} (${fmtSignedPct(price.changePct)})` })
             );
@@ -1158,12 +1146,19 @@ function priceDossier(store, economy) {
   }
   const trend = selected.change > 0 ? 'is-up' : selected.change < 0 ? 'is-down' : '';
   const body = h('div', { class: 'economy-dossier-body' },
-    dossierHead(selected.label, `World market · last update ${market.lastUpdate || 'Unknown'}`),
+    dossierHead(selected.label, `World market · last update ${market.lastUpdate || 'Unknown'}`, goodIcon(selected.good)),
     h('p', { class: 'econ-price-line' },
       h('b', { class: 'econ-price', text: fmtPrice(selected.price) }),
       h('span', { class: 'econ-change ' + trend, text: `${signedChange(selected.change)} (${fmtSignedPct(selected.changePct)})` })
     ),
-    historyChart(selected.history, `${selected.label} price history`),
+    lineChart(selected.history, {
+      title: 'Price history', label: `${selected.label} price history`, class: 'econ-chart', format: fmtPrice
+    }),
+    barChart([
+      { label: 'Supply', value: selected.supply },
+      { label: 'Demand', value: selected.demand },
+      { label: 'Real demand', value: selected.realDemand }
+    ], { title: 'Supply and demand', label: `${selected.label} supply and demand`, format: fmtQty }),
     h('dl', { class: 'facts econ-facts' },
       fact('Price', fmtPrice(selected.price)),
       fact('Change', `${signedChange(selected.change)} (${fmtSignedPct(selected.changePct)})`),
@@ -1172,6 +1167,7 @@ function priceDossier(store, economy) {
       fact('World pool', fmtQty(selected.worldPool)),
       fact('Demand', fmtQty(selected.demand)),
       selected.realDemand !== selected.demand ? fact('Real demand', fmtQty(selected.realDemand)) : null,
+      selected.excessDemand > 0 ? fact('Excess demand', fmtQty(selected.excessDemand)) : null,
       fact('Sold', fmtQty(selected.sold)),
       fact('World sold', fmtQty(selected.worldSold)),
       economy.isPlayer ? fact('Player balance', fmtQty(selected.playerBalance)) : null,
@@ -1233,7 +1229,7 @@ function productionDossier(store, economy) {
     }
   }
   return h('div', { class: 'economy-dossier-body' },
-    dossierHead(selected.name, kindLabel),
+    dossierHead(selected.name, kindLabel, isRgo ? goodIcon(selected.good) : null),
     h('dl', { class: 'facts econ-facts' }, facts)
   );
 }
@@ -1272,19 +1268,20 @@ function popDossier(store, economy) {
     );
   }
   return h('div', { class: 'economy-dossier-body' },
-    dossierHead(selected.name, 'Population class'),
+    dossierHead(selected.name, 'Population class', popIcon(selected.type)),
     h('p', { class: 'econ-price-line' },
       h('b', { class: 'econ-price', text: fmtQty(selected.population) }),
       h('span', { class: 'muted', text: `${fmtPct(selected.share)} of population` })
     ),
     h('dl', { class: 'facts econ-facts' }, facts),
+    politicalAnalysis(selected, true),
     provinces
   );
 }
 
 function overviewDossier(store, economy) {
   const { market, country, production, pops } = economy;
-  const selectedTag = economy.selectedTag || economy.tag || economy.player || '';
+  const selectedTag = economy.selectedTag;
   const ranking = rankingSummary(economy, 'overall', selectedTag);
   const meta = market
     ? `Market update ${market.lastUpdate || 'Unknown'} · ${fmtQty(market.historyPoints)} history points`
@@ -1322,7 +1319,7 @@ function overviewDossier(store, economy) {
     }
   }
   return h('div', { class: 'economy-dossier-body' },
-    dossierHead('Economy overview', meta),
+    dossierHead('Economy overview', meta, selectedTag ? flagBadge(selectedTag) : null),
     h('dl', { class: 'facts econ-facts' },
       fact('Treasury', country ? fmtMoney(country.money) : '—'),
       fact('Monthly balance', country ? fmtMoney(country.balance) : '—'),
@@ -1358,7 +1355,7 @@ function rankingLeadersGrid(economy, activeMetric, playerTag) {
           top.length
             ? h('div', { class: 'rank-category-rows' }, top.map(entry => h('div', { class: 'rank-category-row' },
               h('span', { class: 'econ-rank-num', text: `#${fmtQty(entry.ranks[category.id])}` }),
-              h('span', { class: 'rank-category-tag', text: entry.tag }),
+              h('span', { class: 'rank-category-tag' }, flaggedTag(entry.tag)),
               h('span', { class: 'rank-category-val', text: formatRankingValue(category.id, entry.metrics[category.id]) })
             )))
             : h('span', { class: 'muted', text: 'No data' }),
@@ -1402,7 +1399,7 @@ function rankingsDossier(store, economy, api) {
   const metric = resolveRankingMetric(store.economySort);
   const category = rankingCategory(metric);
   const entries = rankingEntries(economy);
-  if (!entries.length) return dossierMessage('World rankings', null, 'No country tags were recorded in this save.');
+  if (!entries.length) return dossierMessage('World rankings', null, 'No country tags match this filter.');
   const summary = rankingSummary(economy, metric);
   const selected = store.rows.find(row => row.i === store.selected) || null;
   if (!selected) {
@@ -1427,7 +1424,7 @@ function rankingsDossier(store, economy, api) {
   const rankedCount = entries.filter(candidate =>
     candidate.metrics[categoryInfo.id] != null && Number.isFinite(candidate.metrics[categoryInfo.id])).length;
   return h('div', { class: 'economy-dossier-body' },
-    dossierHead(selected.isPlayer ? `${tag} · Player` : tag,
+    dossierHead([flaggedTag(tag), selected.isPlayer ? ' · Player' : ''],
       `World rank ${selected.rank ? '#' + fmtQty(selected.rank) : '—'} of ${fmtQty(rankedCount)} · ${categoryInfo.label}`),
     h('p', { class: 'econ-price-line' },
       h('b', { class: 'econ-price', text: selected.formatted || '—' }),
@@ -1449,6 +1446,23 @@ function rankingsDossier(store, economy, api) {
   );
 }
 
+function ownershipDossier(store, economy) {
+  const owner = store.rows.find(row => row.i === store.selected) || store.rows.find(row => row.tag === economy.selectedTag);
+  const tag = owner?.tag || economy.selectedTag;
+  if (!tag) return dossierMessage('Province ownership', null, 'No country tags match this filter.');
+  const entry = economy.countries[tag];
+  const provinces = entry?.pops?.provinces ?? [];
+  return h('div', { class: 'economy-dossier-body' },
+    dossierHead([flaggedTag(tag), ' · Province ownership'], 'Owned provinces, population and resource income'),
+    h('dl', { class: 'facts econ-facts' },
+      fact('Provinces', fmtQty(owner?.provinces ?? 0)),
+      fact('Population', fmtQty(entry?.pops?.total)),
+      fact('Literacy', entry?.pops ? fmtPct(entry.pops.literacy) : '—'),
+      fact('RGO income', entry?.production ? fmtMoney(entry.production.rgo.totalIncome) : '—'),
+      fact('RGO workers', entry?.production ? fmtQty(entry.production.rgo.totalWorkers) : '—')),
+    provincesList(provinces) || sectionEmpty('No owned provinces recorded for this tag.'));
+}
+
 export function renderEconomyDossier(store, api) {
   const economy = economyForStore(store) || store.model?.economy;
   const section = store.route?.section || 'overview';
@@ -1458,6 +1472,7 @@ export function renderEconomyDossier(store, api) {
     return inner;
   }
   if (section === 'overview') inner.append(overviewDossier(store, economy));
+  else if (section === 'map') inner.append(ownershipDossier(store, economy));
   else if (section === 'rankings') inner.append(rankingsDossier(store, economy, api));
   else if (section === 'prices') {
     if (!economy.market) inner.append(dossierMessage('Market overview', null, 'No market data was recorded in this save.'));
